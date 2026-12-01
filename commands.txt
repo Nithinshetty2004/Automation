@@ -1,0 +1,27 @@
+cd data_process
+python data_processor.py --input "C:\path\to\1950_5024_1989.pdf"
+python data_processor.py --input "..\downloads\<folder>"     # every PDF in a folder
+python data_processor.py --input x.pdf --model gemini-3.5-flash --dpi 300
+python data_processor.py --input x.pdf --no-cache
+python data_processor.py --input x.pdf --delete-cache
+cd C:\Users\knnit\Music\Project\Automation
+python worklist.py                       # validate the worklist only
+python main.py                           # full run
+
+
+Flash-Lite & Flash Tiers
+
+• gemini-3.5-flash-lite
+• gemini-3.1-flash-lite
+• gemini-3.6-flash
+• gemini-3.8-flash
+• gemini-3-flash-preview
+
+
+Pro & Frontier Tiers (Gemini 4 replaces "Pro" naming)
+
+• gemini-3.1-pro-preview
+• gemini-4-hydrogen
+• gemini-4-neon
+• gemini-4-carbon
+• gemini-4-argon

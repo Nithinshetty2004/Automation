@@ -5,3 +5,8 @@ __pycache__/
 *.pyc
 returned_data/
 worklist.xlsx
+Excel/
+data_process/crops/
+data_process/output/
+THANA_NO.xlsx
+worklist.xlsx

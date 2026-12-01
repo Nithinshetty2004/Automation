@@ -1,18 +1,19 @@
 import os
-import io
 import re
 import json
 import time
 import csv
+import shutil
 import argparse
 import hashlib
 from pathlib import Path
 
-import pymupdf as fitz
-from PIL import Image
+import cv2
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+
+from deed_crop_and_enhance import process_pdf as crop_pdf
 
 
 # ============================================================
@@ -24,6 +25,7 @@ PROJECT_DIR = BASE_DIR.parent
 
 DOWNLOADS_DIR = PROJECT_DIR / "downloads"
 OUTPUT_DIR = BASE_DIR / "output"
+CROPS_DIR = BASE_DIR / "crops"  # crops/<pdf stem>/, rebuilt on every run
 PROMPT_FILE = BASE_DIR / "prompt.txt"
 
 load_dotenv(BASE_DIR / ".env")
@@ -35,40 +37,89 @@ API_KEY = os.getenv("GEMINI_API_KEY", "")
 # SETTINGS
 # ============================================================
 
-DEFAULT_MODEL = "gemini-3.1-flash-lite"
-DEFAULT_DPI = 200
-JPEG_QUALITY = 85
+DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+JPEG_QUALITY = 93
 
 USD_TO_INR = 87.0
 
-# Cached input is billed at a reduced rate. 10% is an assumption;
-# verify on Google's pricing page. Cache storage is not included.
-CACHE_READ_FACTOR = 0.10
+# Order must match the IMAGE numbers described in prompt.txt.
+CROP_ORDER = [
+    "presentation_date", "registration_date", "page_no_top",
+    "parties", "properties", "properties_continued",
+]
 
-# Hard cap on the reply. The reply is a few short lines.
-MAX_OUTPUT_TOKENS = 700
+# Reply format. The parser accepts JSON or the tagged lines (PD|, E|, ...).
+# Set to None if prompt.txt asks for tagged lines.
+RESPONSE_MIME_TYPE = "application/json"
+
+# Thinking is always explicit. Each model gets an ordered list of levels;
+# if every level is rejected the call fails instead of silently falling back
+# to default thinking (which is billed).
+THINKING_CHAINS = (
+    # (model prefix, levels to try in order)
+    ("gemini-3.1-pro", ("low",)),
+    ("gemini-3.8-flash", ("low",)),   # no "minimal" on this model
+    ("gemini-4-", ("low",)),
+)
+DEFAULT_THINKING_CHAIN = ("minimal", "low")
+
+# Thinking tokens count against max_output_tokens.
+MAX_OUTPUT_TOKENS = {"minimal": 2048, "low": 4096}
+
+
+def thinking_chain(model):
+    for prefix, chain in THINKING_CHAINS:
+        if model.startswith(prefix):
+            return chain
+    return DEFAULT_THINKING_CHAIN
+
+
+# Cached input rates differ by model. These are token-read rates only;
+# cache storage charges (where applicable) are not included.
+DEFAULT_CACHE_READ_FACTOR = 0.10
+MODEL_CACHE_READ_FACTORS = {
+    # Gemini 4 uses implicit caching only (5% of standard input price).
+    "gemini-4-hydrogen": 0.05,
+    "gemini-4-neon": 0.05,
+    "gemini-4-carbon": 0.05,
+    "gemini-4-argon": 0.05,
+}
 
 # Configured pricing in USD per 1 million tokens.
-# Verify official prices before using for actual billing estimates.
+# Verified (ai.google.dev, <=200K prompts): 3.1 Pro 2/12, 3 Flash 0.50/3,
+# 3.1 Flash-Lite 0.25/1.50. Everything else is unverified.
 MODEL_PRICES = {
     "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50},
     "gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50},
     "gemini-3.5-flash": {"input": 1.50, "output": 9.00},
+    # 3.6/3.7 Flash: 0.75/3.75 is introductory pricing through 2026-12-31,
+    # then 1.50/7.50 from 2027-01-01. 3.8 Flash is not confirmed.
     "gemini-3.6-flash": {"input": 0.75, "output": 3.75},
+    "gemini-3.8-flash": {"input": 0.75, "output": 3.75},
+    "gemini-3-flash-preview": {"input": 0.50, "output": 3.00},
+
+    # Pro tier. Gemini 3.1 Pro has separate rates above 200K prompt tokens.
+    "gemini-3.1-pro-preview": {
+        "input": 2.00,
+        "output": 12.00,
+        "input_over_200k": 4.00,
+        "output_over_200k": 18.00,
+    },
+
+    # Gemini 4. Carbon/Argon below were valid through 2026-11-30 and
+    # Google's published rates rose on 2026-12-01: re-check before trusting.
+    "gemini-4-hydrogen": {"input": 1.50, "output": 7.50},
+    "gemini-4-neon": {"input": 3.00, "output": 15.00},
+    "gemini-4-carbon": {"input": 2.00, "output": 10.00},
+    "gemini-4-argon": {"input": 2.00, "output": 10.00},
 }
 
 MAX_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 3
 
-USER_TEXT = (
-    "Image 1 is the full first page of the deed. {second}"
-    "Extract the values and answer only with the required lines."
-)
-SECOND_MULTI = (
-    "Image 2 is the left strip of the last page "
-    "(use it for the Registration Date). "
-)
-SECOND_SINGLE = "The deed has one page, so there is no second image. "
+# Running totals for the end-of-run summary (updated even when parsing fails,
+# because the API call is billed either way).
+RUN_TOTALS = {"inr": 0.0, "unpriced": 0}
 
 
 # ============================================================
@@ -79,7 +130,7 @@ def load_prompt():
     if not PROMPT_FILE.exists():
         raise FileNotFoundError(f"Prompt file not found: {PROMPT_FILE}")
 
-    prompt = PROMPT_FILE.read_text(encoding="utf-8").strip()
+    prompt = PROMPT_FILE.read_text(encoding="utf-8-sig").strip()
 
     if not prompt:
         raise ValueError("prompt.txt is empty")
@@ -88,80 +139,63 @@ def load_prompt():
 
 
 # ============================================================
-# PDF RENDERING
-# First page: full page. Last page: left strip (multi-page only).
+# CROPS (deed_crop_and_enhance.py) -> request contents
 # ============================================================
 
-def render_jpeg(doc, idx, dpi=DEFAULT_DPI):
-    pix = doc[idx].get_pixmap(
-        matrix=fitz.Matrix(dpi / 72, dpi / 72),
-        colorspace=fitz.csRGB,
-        alpha=False,
-    )
+def prepare_crops(pdf_path):
+    """Crop + enhance the PDF into crops/<stem>/ and return (deed_dir, page_count)."""
+    deed_dir = CROPS_DIR / pdf_path.stem
 
-    return pix.tobytes("jpeg", jpg_quality=JPEG_QUALITY)
+    if deed_dir.exists():
+        shutil.rmtree(deed_dir, ignore_errors=True)  # no stale crops from an earlier run
 
+    manifest = crop_pdf(pdf_path, CROPS_DIR)
 
-def render_last_page_left_crop(doc, idx, dpi=DEFAULT_DPI):
-    """Left 25% of the page width, from 10% of the height to the bottom."""
+    for warning in manifest.get("warnings", []):
+        print(f"Crop warning    : {warning}")
 
-    pix = doc[idx].get_pixmap(
-        matrix=fitz.Matrix(dpi / 72, dpi / 72),
-        colorspace=fitz.csRGB,
-        alpha=False,
-    )
-
-    image = Image.open(io.BytesIO(pix.tobytes("png")))
-
-    width, height = image.size
-
-    cropped = image.crop((0, int(height * 0.10), int(width * 0.25), height))
-
-    buffer = io.BytesIO()
-    cropped.save(buffer, format="JPEG", quality=JPEG_QUALITY)
-
-    return buffer.getvalue()
+    return deed_dir, manifest.get("pages", 0)
 
 
-def prepare_pdf_images(pdf_path, dpi=DEFAULT_DPI):
-    doc = fitz.open(pdf_path)
+def encode_jpeg(path):
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
 
-    try:
-        page_count = len(doc)
+    if image is None:
+        raise RuntimeError(f"Could not read crop: {path}")
 
-        if page_count == 0:
-            raise ValueError("PDF contains no pages")
+    ok, buffer = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
 
-        images = [{"name": "first_page_full", "data": render_jpeg(doc, 0, dpi)}]
+    if not ok:
+        raise RuntimeError(f"Could not encode crop: {path}")
 
-        if page_count > 1:
-            images.append({
-                "name": "last_page_left_crop",
-                "data": render_last_page_left_crop(doc, page_count - 1, dpi),
-            })
-    finally:
-        doc.close()
-
-    return images, page_count
+    return buffer.tobytes()
 
 
-def build_contents(images):
-    contents = [
-        types.Part.from_bytes(data=image["data"], mime_type="image/jpeg")
-        for image in images
-    ]
+def build_contents(deed_dir):
+    contents = []
+    sent = 0
 
-    second = SECOND_MULTI if len(images) > 1 else SECOND_SINGLE
-    contents.append(USER_TEXT.format(second=second))
+    for number, name in enumerate(CROP_ORDER, 1):
+        path = deed_dir / f"{name}.png"
 
-    return contents
+        if path.exists():
+            contents.append(f"IMAGE {number} - {name}:")
+            contents.append(types.Part.from_bytes(data=encode_jpeg(path), mime_type="image/jpeg"))
+            sent += 1
+        else:
+            contents.append(f"IMAGE {number} - {name}: (not available)")
+
+    if sent == 0:
+        raise RuntimeError(f"No crops were produced in {deed_dir}")
+
+    return contents, sent
 
 
 # ============================================================
 # PROMPT CACHE
 # Only the prompt is cached. It is identical for every deed, so
 # the cache is found again by name on the next run and reused.
-# The page images are different every time and are never cached.
+# The crops are different every time and are never cached.
 # ============================================================
 
 def cache_key(model, prompt):
@@ -228,55 +262,49 @@ def delete_cache(client, cache_name):
 
 
 # ============================================================
-# GEMINI REQUEST (thinking off, plain-text reply)
+# GEMINI REQUEST
 # ============================================================
 
-def build_configs(prompt, cache_name):
-    base = {"temperature": 0, "max_output_tokens": MAX_OUTPUT_TOKENS}
+def build_config(prompt, cache_name, model, level):
+    kwargs = {
+        "max_output_tokens": MAX_OUTPUT_TOKENS[level],
+        "thinking_config": types.ThinkingConfig(thinking_level=level),
+    }
+
+    # Gemini 4 models ignore or reject temperature, so it is left out for them.
+    if not model.startswith("gemini-4-"):
+        kwargs["temperature"] = 0
+
+    if RESPONSE_MIME_TYPE:
+        kwargs["response_mime_type"] = RESPONSE_MIME_TYPE
 
     if cache_name:
-        base["cached_content"] = cache_name
+        kwargs["cached_content"] = cache_name
     else:
-        base["system_instruction"] = prompt
+        kwargs["system_instruction"] = prompt
 
-    thinking_options = [
-        lambda: types.ThinkingConfig(thinking_level="minimal"),
-        lambda: types.ThinkingConfig(thinking_budget=0),
-        None,
-    ]
-
-    configs = []
-
-    for make in thinking_options:
-        kwargs = dict(base)
-
-        if make is not None:
-            try:
-                kwargs["thinking_config"] = make()
-            except Exception:
-                continue
-
-        try:
-            configs.append(types.GenerateContentConfig(**kwargs))
-        except Exception:
-            continue
-
-    return configs
+    return types.GenerateContentConfig(**kwargs)
 
 
 def call_model(client, model, prompt, contents, cache_name=None):
+    """Return (response, thinking level used)."""
+    chain = thinking_chain(model)
     last_error = None
 
-    for config in build_configs(prompt, cache_name):
+    for level in chain:
+        config = build_config(prompt, cache_name, model, level)
+
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                print(f"API attempt {attempt}/{MAX_ATTEMPTS}")
+                print(f"API attempt {attempt}/{MAX_ATTEMPTS} (thinking={level})")
 
-                return client.models.generate_content(
+                response = client.models.generate_content(
                     model=model,
                     contents=contents,
                     config=config,
                 )
+
+                return response, level
 
             except Exception as e:
                 last_error = e
@@ -289,8 +317,9 @@ def call_model(client, model, prompt, contents, cache_name=None):
                     print("Cache unavailable, retrying without it.")
                     return call_model(client, model, prompt, contents, None)
 
-                # This model rejected the thinking setting: try the next config.
+                # This model rejected the thinking level: try the next one.
                 if "thinking" in message:
+                    print(f"{model} rejected thinking={level}")
                     break
 
                 if attempt < MAX_ATTEMPTS:
@@ -300,12 +329,22 @@ def call_model(client, model, prompt, contents, cache_name=None):
                 f"Gemini API failed after {MAX_ATTEMPTS} attempts: {last_error}"
             )
 
-    raise RuntimeError(f"Gemini API failed: {last_error}")
+    raise RuntimeError(
+        f"{model} rejected every thinking level {chain}. Not falling back to "
+        f"default thinking (billed). Last error: {last_error}"
+    )
 
 
 # ============================================================
-# VALUES-ONLY REPLY -> THE JSON THE APP EXPECTS
+# REPLY -> THE JSON THE APP EXPECTS
 #
+# Gemini values-only JSON: [presentation date, registration date,
+#                           parties [[role, name, relation]],
+#                           properties [[thana name, khata, khasra]]]
+#
+# The parser also accepts the prior keyed JSON and tagged lines.
+#
+# or tagged lines:
 # PF|<page no from>
 # PD|<presentation date>
 # RD|<registration date>
@@ -314,8 +353,8 @@ def call_model(client, model, prompt, contents, cache_name=None):
 # P|<thana name>|<khata no>|<khasra no>
 #
 # The saved JSON keeps the structure extract.py and Returned.py read.
-# Thana No is not asked for, so its slot is left empty and the app
-# looks it up from the Thana Name.
+# A 3-value property row is read as [thana name, khata, khasra] and
+# the Thana No slot is left empty (the app looks it up from the name).
 # ============================================================
 
 EMPTY_WORDS = {"null", "none", "n/a", "na", "nil", "-"}
@@ -326,12 +365,106 @@ def _clean(value):
     return "" if text.lower() in EMPTY_WORDS else text
 
 
+def _property_from_dict(prop):
+    return [
+        _clean(str(prop.get("Thana Name", prop.get("Thana", "")))),
+        _clean(str(prop.get("Thana No", ""))),
+        _clean(str(prop.get("Khata No", prop.get("Khata", "")))),
+        _clean(str(prop.get("Khasra No", prop.get("Khasra", "")))),
+    ]
+
+
 def parse_response(response_text):
     text = (response_text or "").strip()
 
     if not text:
         raise ValueError("Gemini returned an empty response")
 
+    json_text = text
+    if json_text.startswith("```"):
+        json_text = re.sub(r"^```(?:json)?\s*", "", json_text, flags=re.IGNORECASE)
+        json_text = re.sub(r"\s*```$", "", json_text)
+
+    try:
+        parsed = json.loads(json_text)
+    except (json.JSONDecodeError, TypeError):
+        parsed = None
+
+    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+        parsed = parsed[0]
+
+    if (
+        isinstance(parsed, list)
+        and len(parsed) == 4
+        and isinstance(parsed[0], str)
+        and isinstance(parsed[1], str)
+        and isinstance(parsed[2], list)
+        and isinstance(parsed[3], list)
+    ):
+        parsed = {
+            "Presentation Date": parsed[0],
+            "Registration Date": parsed[1],
+            "Parties": parsed[2],
+            "Properties": parsed[3],
+        }
+
+    if isinstance(parsed, dict):
+        data = {
+            "Presentation Date": _clean(parsed.get("Presentation Date", "")),
+            "Registration Date": _clean(parsed.get("Registration Date", "")),
+            "Page No. From": _clean(parsed.get("Page No. From", "")),
+            "Parties": [],
+            "Properties": [],
+        }
+
+        page_match = re.search(r"\d+", data["Page No. From"])
+        data["Page No. From"] = page_match.group(0) if page_match else ""
+
+        parties = parsed.get("Parties", [])
+        if isinstance(parties, list):
+            for party in parties:
+                if isinstance(party, (list, tuple)):
+                    values = list(party) + ["", "", ""]
+                    role = _clean(str(values[0]))
+                    name = _clean(str(values[1]))
+                    relation = _clean(str(values[2]))
+                elif isinstance(party, dict):
+                    role = _clean(str(party.get("Role", party.get("Type", ""))))
+                    name = _clean(str(party.get("Name", "")))
+                    relation = _clean(str(party.get("Relation", "")))
+                else:
+                    continue
+
+                if role or name or relation:
+                    data["Parties"].append([role, name, relation])
+
+        properties = parsed.get("Properties", [])
+        if isinstance(properties, dict):
+            properties = [properties]
+
+        if isinstance(properties, list):
+            for prop in properties:
+                if isinstance(prop, (list, tuple)):
+                    values = list(prop)
+                    # App schema: [Thana Name, Thana No, Khata No, Khasra No]
+                    if len(values) == 3:
+                        values = [values[0], "", values[1], values[2]]
+                    else:
+                        values = (values + ["", "", "", ""])[:4]
+                    data["Properties"].append([_clean(str(v)) for v in values])
+                elif isinstance(prop, dict):
+                    data["Properties"].append(_property_from_dict(prop))
+
+        if any((
+            data["Presentation Date"],
+            data["Registration Date"],
+            data["Page No. From"],
+            data["Parties"],
+            data["Properties"],
+        )):
+            return data
+
+    # Otherwise parse the compact tagged format.
     text = text.replace("```", "")
 
     data = {
@@ -391,7 +524,10 @@ def parse_response(response_text):
         recognised += 1
 
     if recognised == 0:
-        raise ValueError(f"No recognised lines in the reply: {text[:200]!r}")
+        raise ValueError(
+            "Gemini response was neither valid extraction JSON nor recognised "
+            f"tagged lines. Response starts with: {text[:300]!r}"
+        )
 
     return data
 
@@ -431,14 +567,20 @@ def calculate_cost(model, usage):
     if prices is None:
         return None
 
-    fresh_input = usage["input_tokens"] - usage["cached_tokens"]
+    # Gemini 3.1 Pro has higher rates when the prompt exceeds 200K tokens.
+    large_context = usage["input_tokens"] > 200_000
+    input_rate = prices.get("input_over_200k", prices["input"]) if large_context else prices["input"]
+    output_rate = prices.get("output_over_200k", prices["output"]) if large_context else prices["output"]
+    cache_factor = MODEL_CACHE_READ_FACTORS.get(model, DEFAULT_CACHE_READ_FACTOR)
+
+    fresh_input = max(0, usage["input_tokens"] - usage["cached_tokens"])
 
     input_usd = (
-        fresh_input * prices["input"]
-        + usage["cached_tokens"] * prices["input"] * CACHE_READ_FACTOR
+        fresh_input * input_rate
+        + usage["cached_tokens"] * input_rate * cache_factor
     ) / 1_000_000
 
-    output_usd = usage["billable_output_tokens"] * prices["output"] / 1_000_000
+    output_usd = usage["billable_output_tokens"] * output_rate / 1_000_000
 
     total_usd = input_usd + output_usd
 
@@ -461,12 +603,10 @@ def save_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def append_usage_csv(output_dir, model, result):
+def append_usage_csv(output_dir, model, pdf_name, usage, cost, elapsed):
     usage_csv = output_dir / f"{model}_usage.csv"
     is_new = not usage_csv.exists() or usage_csv.stat().st_size == 0
-
-    usage = result["usage"]
-    cost = result["cost"] or {}
+    cost = cost or {}
 
     with open(usage_csv, "a", newline="", encoding="utf-8-sig" if is_new else "utf-8") as f:
         writer = csv.writer(f)
@@ -479,12 +619,12 @@ def append_usage_csv(output_dir, model, result):
             ])
 
         writer.writerow([
-            result["pdf"], result["model"],
+            pdf_name, model,
             usage["input_tokens"], usage["cached_tokens"],
             usage["output_tokens"], usage["thinking_tokens"],
             usage["total_tokens"],
             cost.get("total_usd", ""), cost.get("total_inr", ""),
-            round(result["elapsed_seconds"], 2),
+            round(elapsed, 2),
         ])
 
     return usage_csv
@@ -494,7 +634,7 @@ def append_usage_csv(output_dir, model, result):
 # PROCESS ONE PDF
 # ============================================================
 
-def process_pdf(client, pdf_path, model, output_dir, dpi, cache_name):
+def process_pdf(client, pdf_path, model, output_dir, cache_name):
     pdf_path = Path(pdf_path)
 
     print("\n" + "=" * 70)
@@ -505,23 +645,38 @@ def process_pdf(client, pdf_path, model, output_dir, dpi, cache_name):
     start_time = time.time()
 
     prompt = load_prompt()
-    images, page_count = prepare_pdf_images(pdf_path, dpi)
+    deed_dir, page_count = prepare_crops(pdf_path)
+    contents, image_count = build_contents(deed_dir)
 
     print(f"Pages in PDF    : {page_count}")
-    print(f"Images prepared : {len(images)}")
+    print(f"Images prepared : {image_count}")
 
-    response = call_model(
+    response, level = call_model(
         client=client,
         model=model,
         prompt=prompt,
-        contents=build_contents(images),
+        contents=contents,
         cache_name=cache_name,
     )
 
-    extracted_data = parse_response(response.text)
-
+    # The call is billed whether or not the reply parses, so log it first.
     usage = get_usage(response)
     cost = calculate_cost(model, usage)
+    elapsed = time.time() - start_time
+
+    append_usage_csv(output_dir, model, pdf_path.name, usage, cost, elapsed)
+
+    if cost is None:
+        RUN_TOTALS["unpriced"] += 1
+    else:
+        RUN_TOTALS["inr"] += cost["total_inr"]
+
+    candidates = getattr(response, "candidates", None) or []
+    finish = str(getattr(candidates[0], "finish_reason", "")) if candidates else ""
+    if "MAX_TOKENS" in finish:
+        print(f"WARNING: reply hit max_output_tokens ({MAX_OUTPUT_TOKENS[level]}); it is likely truncated")
+
+    extracted_data = parse_response(response.text)
 
     deed_output_path = pdf_path.parent / f"{pdf_path.stem}_extracted.json"
     central_output_path = output_dir / model / f"{pdf_path.stem}.json"
@@ -529,13 +684,12 @@ def process_pdf(client, pdf_path, model, output_dir, dpi, cache_name):
     save_json(deed_output_path, extracted_data)
     save_json(central_output_path, extracted_data)
 
-    elapsed = time.time() - start_time
-
     print("\nEXTRACTED DATA:")
     print(json.dumps(extracted_data, indent=2, ensure_ascii=False))
 
     print("\nTOKEN USAGE")
     print("-" * 40)
+    print(f"Thinking level  : {level}")
     print(f"Input tokens    : {usage['input_tokens']:,}")
     print(f"Cached tokens   : {usage['cached_tokens']:,}")
     print(f"Output tokens   : {usage['output_tokens']:,}")
@@ -551,15 +705,6 @@ def process_pdf(client, pdf_path, model, output_dir, dpi, cache_name):
     print(f"Saved deed  : {deed_output_path}")
     print(f"Saved output: {central_output_path}")
 
-    return {
-        "pdf": pdf_path.name,
-        "model": model,
-        "data": extracted_data,
-        "usage": usage,
-        "cost": cost,
-        "elapsed_seconds": elapsed,
-    }
-
 
 # ============================================================
 # MAIN
@@ -571,7 +716,9 @@ def main():
     parser.add_argument("--input", default=str(DOWNLOADS_DIR),
                         help="PDF file or directory containing PDFs")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Gemini model ID")
-    parser.add_argument("--dpi", type=int, default=DEFAULT_DPI, help="PDF rendering DPI")
+    parser.add_argument("--dpi", type=int, default=None,
+                        help="Ignored. Kept so existing callers don't break; "
+                             "rendering uses RENDER_DPI in deed_crop_and_enhance.py")
     parser.add_argument("--no-cache", action="store_true", help="Disable the prompt cache")
     parser.add_argument("--cache-hours", type=float, default=1.0,
                         help="Cache lifetime. Extended on every run.")
@@ -611,24 +758,24 @@ def main():
 
     print(f"\nFound {len(pdfs)} PDF(s)")
     print(f"Model      : {args.model}")
+    print(f"Thinking   : {' -> '.join(thinking_chain(args.model))}")
     print(f"Cache      : {'Disabled' if args.no_cache else 'Enabled'}")
 
     cache_name = None
 
-    if not args.no_cache:
+    if not args.no_cache and not args.model.startswith("gemini-4-"):
         cache_name = get_or_create_cache(
             client, args.model, load_prompt(), args.cache_hours
         )
+    elif args.model.startswith("gemini-4-"):
+        print("Cache      : Implicit caching only (Google-managed)")
 
     failures = 0
-    total_inr = 0.0
 
     try:
         for pdf in pdfs:
             try:
-                result = process_pdf(client, pdf, args.model, OUTPUT_DIR, args.dpi, cache_name)
-                append_usage_csv(OUTPUT_DIR, args.model, result)
-                total_inr += (result["cost"] or {}).get("total_inr", 0)
+                process_pdf(client, pdf, args.model, OUTPUT_DIR, cache_name)
 
             except Exception as e:
                 failures += 1
@@ -644,7 +791,10 @@ def main():
     print("=" * 70)
     print(f"Succeeded : {len(pdfs) - failures}")
     print(f"Failed    : {failures}")
-    print(f"Total INR : {total_inr:.6f}")
+    if RUN_TOTALS["unpriced"]:
+        print(f"Total INR : INCOMPLETE ({RUN_TOTALS['unpriced']} call(s) had no configured pricing)")
+    else:
+        print(f"Total INR : {RUN_TOTALS['inr']:.6f}")
 
     # extract.py reads the exit code, so a failed deed must not exit 0.
     if failures:

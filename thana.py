@@ -5,9 +5,12 @@ import re
 import time
 from pathlib import Path
 
+from dotenv import load_dotenv
 from openpyxl import load_workbook
 
 from util import log
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 THANA_FILE = Path(os.getenv("THANA_FILE", "THANA_NO.xlsx"))
 THANA_SHEET = os.getenv("THANA_SHEET", "").strip() or None
@@ -21,7 +24,8 @@ FUZZY_MARGIN = float(os.getenv("THANA_FUZZY_MARGIN", "0.05"))
 
 _by_key = {}  # (sro, thana) -> {circle: [villages]} in Excel order
 _by_village = {}  # (sro, normalized village) -> set of Thana numbers
-_villages_by_sro = {}  # sro -> set of normalized village names
+_villages_by_sro = {}  # sro -> normalized village names in first-seen Excel order
+_village_rows_by_sro = {}  # sro -> rows in Excel order
 _sros = set()
 _loaded = False
 
@@ -51,11 +55,38 @@ def norm_village(value):
 
 def village_names(value):
     text = _clean(value)
-    return {
+    return list(dict.fromkeys(
         norm_village(name)
         for name in (text, *text.split("/"))
         if norm_village(name)
-    }
+    ))
+
+
+def _matching_words(query, candidate):
+    query_words = re.findall(r"[a-z0-9]+", str(query).casefold())
+    candidate_words = re.findall(r"[a-z0-9]+", str(candidate).casefold())
+    width = len(query_words)
+    return bool(width) and any(
+        candidate_words[index:index + width] == query_words
+        for index in range(len(candidate_words) - width + 1)
+    )
+
+
+def _match_after_slash(query, value):
+    for segment in _clean(value).split("/")[1:]:
+        segment = segment.strip()
+        if _matching_words(query, segment):
+            return segment
+    return None
+
+
+def _matching_village_name(value, target):
+    text = _clean(value)
+    for name in (text, *text.split("/")):
+        name = name.strip()
+        if norm_village(name) == target:
+            return name
+    return None
 
 
 def _clean(value):
@@ -82,7 +113,9 @@ def load():
         _by_key.clear()
         _by_village.clear()
         _villages_by_sro.clear()
+        _village_rows_by_sro.clear()
         _sros.clear()
+        village_name_sets = {}
         for row in rows:
             rec = {k: _clean(row[i]) if i < len(row) else "" for k, i in idx.items()}
             rec["thana"] = base_thana(row[idx["thana"]] if idx["thana"] < len(row) else None)
@@ -94,10 +127,18 @@ def load():
             villages = _by_key.setdefault((sro, rec["thana"]), {}).setdefault(rec["circle"], [])
             if rec["village"] not in villages:
                 villages.append(rec["village"])
+            _village_rows_by_sro.setdefault(sro, []).append({
+                "thana": rec["thana"],
+                "circle": rec["circle"],
+                "village": rec["village"],
+            })
             for name in village_names(rec["village"]):
                 village_key = (sro, name)
                 _by_village.setdefault(village_key, set()).add(rec["thana"])
-                _villages_by_sro.setdefault(sro, set()).add(name)
+                seen_names = village_name_sets.setdefault(sro, set())
+                if name not in seen_names:
+                    seen_names.add(name)
+                    _villages_by_sro.setdefault(sro, []).append(name)
     finally:
         wb.close()
     _loaded = True
@@ -140,19 +181,21 @@ def _similarity(a, b):
 
 
 def _fuzzy_village(sro_key, village_name):
-    """Return ((matched normalized village, score) or None, top 3 [(village, score)]) within one SRO."""
-    scored = sorted(
-        ((_similarity(village_name, name), name) for name in _villages_by_sro.get(sro_key, ())),
-        reverse=True,
-    )
+    """Return the best SRO-scoped village, preferring the first Excel row on score ties."""
+    scored = [
+        (_similarity(village_name, name), name)
+        for name in _villages_by_sro.get(sro_key, ())
+    ]
+    scored.sort(key=lambda item: item[0], reverse=True)
     top = [(name, round(score, 2)) for score, name in scored[:3]]
     if not scored:
         return None, top
     best_score, best = scored[0]
     runner_up = scored[1][0] if len(scored) > 1 else 0.0
+    tied = best_score == runner_up
     # One wrong letter in a very short name is a different village (Mara/Marwa), so be stricter.
     needed = max(FUZZY_MIN, 0.92) if len(_compact(village_name)) <= 5 else FUZZY_MIN
-    if best_score >= needed and best_score - runner_up >= FUZZY_MARGIN:
+    if best_score >= needed and (tied or best_score - runner_up >= FUZZY_MARGIN):
         return (best, best_score), top
     return None, top
 
@@ -190,8 +233,24 @@ def resolve(sro, prop, deed="", volume=""):
     if village_name:
         note = None
         target = norm_village(village_name)
-        matching_thanas = _by_village.get((sro_key, target), set())
-        if not matching_thanas:
+        rows = _village_rows_by_sro.get(sro_key, [])
+        matches = []
+        match_kind = "exact"
+
+        for row in rows:
+            matched_name = _matching_village_name(row["village"], target)
+            if matched_name:
+                matches.append((row, matched_name))
+
+        if not matches:
+            match_kind = "slash-word"
+            for row in rows:
+                matched_name = _match_after_slash(village_name, row["village"])
+                if matched_name:
+                    matches.append((row, matched_name))
+
+        if not matches:
+            match_kind = "fuzzy"
             hit, top = _fuzzy_village(sro_key, village_name)
             if not hit:
                 raise ThanaNotFound(_missing(
@@ -200,41 +259,59 @@ def resolve(sro, prop, deed="", volume=""):
                     f"closest: {top}",
                 ))
             target, score = hit
-            matching_thanas = _by_village[(sro_key, target)]
+            for row in rows:
+                matched_name = _matching_village_name(row["village"], target)
+                if matched_name:
+                    matches.append((row, matched_name))
+            if not matches:
+                raise ThanaNotFound(_missing(
+                    sro, village_name, deed, volume,
+                    f"Fuzzy village match {target!r} has no corresponding Excel row for SRO {sro_key!r}",
+                ))
             log(f"Thana lookup: {village_name!r} matched {target!r} ({score:.0%}) for SRO {sro_key!r}")
             if score < 1.0:
                 note = (
                     f"Thana Name {village_name!r} fuzzy-matched to village {target!r} "
                     f"({score:.0%}) for SRO {sro_key!r}"
                 )
+
+        matching_thanas = {row["thana"] for row, _ in matches}
         if base and base not in matching_thanas:
             raise ThanaNotFound(_missing(
                 sro, village_name, deed, volume,
                 f"Village {village_name!r} maps to Thana No(s) {sorted(matching_thanas)}, "
                 f"not extracted Thana No {base}",
             ))
-        if base:
-            thana_no = base
-        elif len(matching_thanas) == 1:
-            thana_no = next(iter(matching_thanas))
-        else:
-            raise ThanaNotFound(_missing(
-                sro, village_name, deed, volume,
-                f"Village {village_name!r} is ambiguous in SRO {sro_key!r}: "
-                f"Thana No(s) {sorted(matching_thanas)}",
-            ))
+        selected_row, selected_name = next(
+            (row, name) for row, name in matches
+            if not base or row["thana"] == base
+        )
+        thana_no = base or selected_row["thana"]
+        target = norm_village(selected_name)
 
-        circles = _by_key[(sro_key, thana_no)]
+        candidate_villages = {}
+        for row, name in matches:
+            if row["thana"] != thana_no or norm_village(name) != target:
+                continue
+            villages = candidate_villages.setdefault(row["circle"], [])
+            if name not in villages:
+                villages.append(name)
         candidates = [
-            {"circle": circle, "villages": [v for v in villages if target in village_names(v)]}
-            for circle, villages in circles.items()
-            if any(target in village_names(v) for v in villages)
+            {"circle": circle, "villages": villages}
+            for circle, villages in candidate_villages.items()
         ]
+
         log(
             f"Thana lookup: SRO {sro_key!r} village {village_name!r} -> "
-            f"Thana {thana_no}, {[(c['circle'], c['villages']) for c in candidates]}"
+            f"Excel match {selected_name!r} ({match_kind}), Thana {thana_no}, "
+            f"{[(c['circle'], c['villages']) for c in candidates]}"
         )
-        return {"thana_no": thana_no, "candidates": candidates, "note": note}
+        return {
+            "thana_name": selected_name,
+            "thana_no": thana_no,
+            "candidates": candidates,
+            "note": note,
+        }
 
     circles = _by_key.get((sro_key, base)) if base else None
     if not circles:

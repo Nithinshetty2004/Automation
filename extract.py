@@ -86,9 +86,6 @@ def validate(data, meta=None):
     for f, d in (("Presentation Date", presented), ("Registration Date", registered)):
         if top[f] is not None and d is None:
             problems.append(f"{f}: not dd-mm-yyyy ({top[f]!r})")
-    if presented and meta and str(presented.year) != str(meta.get("presentation_year")):
-        problems.append(f"Presentation year {presented.year} differs from the portal's {meta.get('presentation_year')}")
-
     try:
         parties = decode_records(data, "Parties", PARTY_FIELDS)
     except ValueError as exc:

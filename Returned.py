@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -108,17 +109,36 @@ def load_extracted(folder):
     party_records = decode_records(data, "Parties", PARTY_FIELDS)
     property_records = decode_records(data, "Properties", PROPERTY_FIELDS)
     properties = []
+    resolved_thanas = []
     lookup_notes = []
     for prop in property_records:
         found = thana.resolve(sro, prop, deed=meta["doct_no"], volume=meta["volume_id"])
         if found.get("note"):
             lookup_notes.append(found["note"])
+        resolved_thanas.append((found.get("thana_name"), found["thana_no"]))
         properties.append({
             "thana_no": found["thana_no"],
             "candidates": found["candidates"],
             "khata_no": _s(prop["Khata No"]),
             "khasra_no": _s(prop["Khasra No"]),
         })
+
+    updated = False
+    for row, (thana_name, thana_no) in zip(data["Properties"], resolved_thanas):
+        if not thana_name:
+            continue
+        if row[0] != thana_name or row[1] != thana_no:
+            row[0] = thana_name
+            row[1] = thana_no
+            updated = True
+    if updated:
+        temporary_path = path.with_suffix(".json.tmp")
+        temporary_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary_path, path)
+        log(f"JSON: saved resolved Thana names and numbers to {path}")
 
     values = {
         "presentation_date": presentation_date,

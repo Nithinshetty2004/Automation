@@ -30,6 +30,7 @@ MAX_FAILURES = int(os.getenv("MAX_FAILURES", "3"))
 MAX_RELOGINS = int(os.getenv("MAX_RELOGINS", "5"))
 VOLUME_ATTEMPTS = max(1, int(os.getenv("VOLUME_ATTEMPTS", "3")))  # tries per volume for portal/navigation trouble
 NOT_FOUND_ATTEMPTS = max(1, int(os.getenv("NOT_FOUND_ATTEMPTS", "2")))  # searches before "no matching row" is final
+SEARCH_INDEX_TIMEOUT_MS = int(os.getenv("SEARCH_INDEX_TIMEOUT_MS", "45000"))
 ON_VOLUME_FAILURE = os.getenv("ON_VOLUME_FAILURE", "stop").strip().lower()  # stop | continue
 ONLY_VOLUMES = [s.strip() for s in os.getenv("ONLY_VOLUMES", "").split(",") if s.strip()]
 bad = [s for s in ONLY_VOLUMES if not s.isdigit()]
@@ -111,12 +112,15 @@ def _ensure_search_index(page, record, cells):
             log("Deed form still open after a failed deed; using its Back button")
             back = page.locator("#backbtn:visible")
             (back.first if back.count() else page.locator("button:visible", has_text="Back").first).click()
-        page.locator("#deed_status").wait_for(state="visible", timeout=25_000)
-        page.locator("#addVolumeBtn").wait_for(state="hidden", timeout=10_000)
+        page.locator("#deed_status").wait_for(state="visible", timeout=SEARCH_INDEX_TIMEOUT_MS)
+        page.locator("#addVolumeBtn").wait_for(state="hidden", timeout=SEARCH_INDEX_TIMEOUT_MS)
         log("On Search Index, continuing with the next deed (no reopen)")
         return cells
     except PWTimeout as exc:
-        log(f"Search Index not reached ({exc.__class__.__name__}); reopening the volume from the list")
+        log(
+            f"Search Index not reached within {SEARCH_INDEX_TIMEOUT_MS}ms "
+            f"({exc.__class__.__name__}); reopening the volume from the list"
+        )
         return _reopen(page, record)
 
 def _pdf_pages(folder, meta):
@@ -350,6 +354,7 @@ def run():
     log(f"Run settings: AUTO_SUBMIT={AUTO_SUBMIT} ALLOW_REVIEW_SUBMIT={ALLOW_REVIEW_SUBMIT} "
         f"MAX_DEEDS={MAX_DEEDS} MAX_VOLUMES={MAX_VOLUMES} MAX_FAILURES={MAX_FAILURES} "
         f"LIST_ORDER={','.join(LIST_ORDER)} VOLUME_ATTEMPTS={VOLUME_ATTEMPTS} "
+        f"SEARCH_INDEX_TIMEOUT_MS={SEARCH_INDEX_TIMEOUT_MS} "
         f"NOT_FOUND_ATTEMPTS={NOT_FOUND_ATTEMPTS} ON_VOLUME_FAILURE={ON_VOLUME_FAILURE}")
 
     with sync_playwright() as p:
