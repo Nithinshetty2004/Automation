@@ -10,8 +10,8 @@ from deed import STATUS_NAME, download_next, process_volume, reload_list
 from extract import ExtractionError, ensure_extracted
 from fill import SubmitUnconfirmed, fill_all, submit_deed
 from login import login
-from navigation import NavigationError, find_worklist_row, return_to_list
-from Returned import load_extracted
+from navigation import LIST_URL_PART, NavigationError, find_worklist_row, return_to_list
+from Returned import load_extracted, save_page_range
 from session import SessionLost, StopRun, session_lost
 from state import State, volume_signature
 from util import log, on_dialog, set_context
@@ -92,6 +92,13 @@ def _on_search_index(page):
         return False
 
 
+def _on_worklist(page):
+    try:
+        return LIST_URL_PART in page.url and page.locator("#searchInput").is_visible()
+    except Exception:
+        return False
+
+
 def _reopen(page, record):
     """Back to the list, find the volume again and open its Search Index page."""
     log("Reopening the volume from the list")
@@ -112,6 +119,9 @@ def _ensure_search_index(page, record, cells):
             log("Deed form still open after a failed deed; using its Back button")
             back = page.locator("#backbtn:visible")
             (back.first if back.count() else page.locator("button:visible", has_text="Back").first).click()
+        if _on_worklist(page):
+            log("Back returned to the volume list; reopening the volume")
+            return _reopen(page, record)
         page.locator("#deed_status").wait_for(state="visible", timeout=SEARCH_INDEX_TIMEOUT_MS)
         page.locator("#addVolumeBtn").wait_for(state="hidden", timeout=SEARCH_INDEX_TIMEOUT_MS)
         log("On Search Index, continuing with the next deed (no reopen)")
@@ -197,11 +207,13 @@ def _handle_deed(page, state, sig, out, list_status):
 
         values, shift_note = _resolve_pages(state, sig, deed, folder, meta, values)
         pages = f"{values['page_from']}-{values['page_to']}"
+        save_page_range(folder, meta, values["page_from"], values["page_to"])
         state.set_pages(sig, deed, values["page_from"], values["page_to"])
         shift_notes = []
         def on_conflict(tried_from, tried_to):
             nonlocal pages
             new_from, new_to = state.shift_pages(sig, deed, tried_from, tried_to, _pdf_pages(folder, meta))
+            save_page_range(folder, meta, new_from, new_to)
             shift_notes.append(f"portal rejected pages {tried_from}-{tried_to}, shifted to {new_from}-{new_to}")
             log(f"Pages: {shift_notes[-1]}")
             pages = f"{new_from}-{new_to}"

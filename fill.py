@@ -246,6 +246,13 @@ def _pick_circle_and_village(page, prop):
     )
 
 
+def _khasra_values(value):
+    numbers = [number.strip() for number in str("" if value is None else value).split(",")]
+    if not numbers or any(not number for number in numbers):
+        raise ValueError(f"Invalid comma-separated Khasra No.: {value!r}")
+    return numbers
+
+
 def _fill_property(page, act, values):
     log("Filling Property tab...")
     open_tab(page, "nav-property-tab", "nav-property")
@@ -258,25 +265,32 @@ def _fill_property(page, act, values):
         raise RuntimeError("Volume Details did not show a District and Registration Office")
     log(f"Volume Details -> District: {district!r}, Registration Office: {sro!r}")
 
-    for number, prop in enumerate(values["properties"], 1):
-        fill_property_input(page, "#prop_district", "#prop_district_suggestions", "#prop_district_id", district, "Property District")
-        page.wait_for_timeout(500)
-        fill_property_input(page, "#prop_sro", "#prop_sro_suggestions", "#prop_sro_id", sro, "Property Registration Office")
-        page.wait_for_timeout(500)
-        _pick_circle_and_village(page, prop)
-        page.wait_for_timeout(400)
-        fill_field(page, "#khata_no", prop["khata_no"], "Khata No.")
-        fill_field(page, "#khasra_no", prop["khasra_no"], "Khasra No.")
-        act.check(f"Property {number} fields")
+    total_rows = sum(len(_khasra_values(prop["khasra_no"])) for prop in values["properties"])
+    row_number = 0
+    for prop in values["properties"]:
+        for khasra_no in _khasra_values(prop["khasra_no"]):
+            row_number += 1
+            fill_property_input(page, "#prop_district", "#prop_district_suggestions", "#prop_district_id", district, "Property District")
+            page.wait_for_timeout(500)
+            fill_property_input(page, "#prop_sro", "#prop_sro_suggestions", "#prop_sro_id", sro, "Property Registration Office")
+            page.wait_for_timeout(500)
+            _pick_circle_and_village(page, prop)
+            page.wait_for_timeout(400)
+            fill_field(page, "#khata_no", prop["khata_no"], "Khata No.")
+            fill_field(page, "#khasra_no", khasra_no, "Khasra No.")
+            act.check(f"Property {row_number} fields")
 
-        page.locator("#createpropbtn").click()
-        act.wait_for_event(timeout_ms=5000)
-        act.check(f"Add Property {number}")
-        wait_row(page, PROPERTY_ROWS, [prop["khata_no"], prop["khasra_no"]])
-        count = _row_count(page, PROPERTY_ROWS)
-        if count != number:
-            raise RuntimeError(f"After adding property {number} the table has {count} row(s)")
-        log(f"Property {number}/{len(values['properties'])} verified: Khata {prop['khata_no']}, Khasra {prop['khasra_no']}")
+            page.locator("#createpropbtn").click()
+            act.wait_for_event(timeout_ms=5000)
+            act.check(f"Add Property {row_number}")
+            wait_row(page, PROPERTY_ROWS, [prop["khata_no"], khasra_no])
+            count = _row_count(page, PROPERTY_ROWS)
+            if count != row_number:
+                raise RuntimeError(f"After adding property {row_number} the table has {count} row(s)")
+            log(
+                f"Property {row_number}/{total_rows} verified: "
+                f"Khata {prop['khata_no']}, Khasra {khasra_no}"
+            )
 
     if page.locator("#nav-property button:visible", has_text="Save").count() > 0:
         log("Separate Save button found in the Property tab. Saving...")

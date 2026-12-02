@@ -60,7 +60,7 @@ If a digit is ambiguous, resolve it internally using handwriting and chronologic
 2. Select the **second unique date** as the primary Registration Date. This is typically the delivery or dispatch endorsement near the bottom.
 3. Cross-check it against the registration endorsement, frequently located in the left margin as a compact black date below or among red annotations.
 4. The endorsement's vertical position may vary; inspect surrounding writing rather than relying on fixed coordinates.
-5. If multiple dates remain ambiguous and the true registration date cannot be established, return "Uncertain".
+5. If multiple dates remain ambiguous, select and return the closest plausible Registration Date using the visible handwritten strokes, endorsement context, chronological order and surrounding dates. Do not return "Uncertain", null or an empty value.
 
 ### Standardization
 - Convert Devanagari and Urdu numerals into English digits.
@@ -188,7 +188,7 @@ Rules:
 - Do not extract residential Thana names from party addresses marked by साकिन.
 - Do not mistake nearby numerical values, administrative codes or property identifiers for the Thana Name.
 - Transliterate the identified Thana Name into English.
-- If the Thana Name is unclear, provide the closest evidence-supported transliteration using the visible handwriting and surrounding property context. Do not return null. If no meaningful candidate can be identified at all, return "Uncertain".
+- If the Thana Name is unclear, select the closest plausible English transliteration using partial handwritten strokes, letter shapes, the village/property context and other relevant text in the document. Even when the reading is difficult, return the best-supported candidate. Never return "Uncertain", null or an empty value.
 
 ### 6.2 Khata Number
 
@@ -278,7 +278,7 @@ Before producing JSON, internally verify:
 - All stacked Khasra numbers are captured.
 - Handwritten number words are used for verification.
 
-Never fabricate information or substitute unrelated values. For every field, provide the closest value supported by the visible handwriting, partial strokes, number words and relevant document context, even when the reading is uncertain. Prefer the closest plausible reading over leaving a field blank. If no meaningful candidate can be identified at all, return the string "Uncertain" instead of null. For an unresolved Registration Date ambiguity, return "Uncertain".
+Do not fabricate information or substitute unrelated values. For EVERY field, always return the closest plausible value based on the visible handwriting, partial strokes, character shapes, number words, repeated entries, chronological order and relevant document context, even when the reading is highly uncertain. When a character or number is unclear, compare the plausible readings and choose the one best supported by the document. For a partially readable value, reconstruct the complete value using the strongest available visual and contextual evidence. For a field that is extremely difficult to read, choose the closest plausible candidate from the available document evidence rather than leaving it blank. Never output "Uncertain", null or an empty string.
 
 # 10. OUTPUT FORMAT — STRICT
 
@@ -291,7 +291,7 @@ Return ONLY raw, valid JSON.
 - Dates must use DD-MM-YYYY.
 - All names must be English transliterations.
 - All numerical values must use English digits.
-- Never use null, empty strings or blank values. For unclear fields, provide the closest evidence-supported value. If no meaningful candidate can be identified at all, use the string "Uncertain".
+- Every field must contain a value. Never use "Uncertain", null, empty strings or blank values. If a value is unclear or partially illegible, choose the closest plausible value using the visible strokes and relevant document context. Do not leave any field unanswered.
 
 **Return values ONLY. Do not include field names, keys, or descriptive text. The parser reads the top-level array by position, so preserve the exact order and nesting below.**
 
@@ -300,6 +300,7 @@ Required structure:
 [
   "DD-MM-YYYY",
   "DD-MM-YYYY",
+  "Page No. From",
   [
     [
       "Executant",
@@ -321,8 +322,8 @@ Required structure:
   ]
 ]
 
-The four top-level positions are: Presentation Date, Registration Date, Parties, Properties.
+The five top-level positions are: Presentation Date, Registration Date, Page No. From, Parties, Properties.
 Each party row is [role, name, relation name]. Each property row is [Thana Name, Khata No, Khasra No].
-Do not include Page No. From; the application assigns page ranges from the PDF.
+Extract Page No. From from the printed page number on the first PDF page. The parser calculates Page No. To as Page No. From plus the number of pages in the PDF minus one; do not extract or output Page No. To.
 
-FINAL INSTRUCTION: Process the document as a complete legal record. Identify the date endorsements, party narrative and property schedule independently. Do not allow one section's dates, numbers or handwriting to contaminate another section's extraction. Accuracy and correct field association remain essential. When a reading is uncertain, provide the closest evidence-supported value rather than null; use "Uncertain" only when no meaningful candidate can be identified.
+FINAL INSTRUCTION: Process the document as a complete legal record. Identify the date endorsements, party narrative and property schedule independently. Do not allow one section's dates, numbers or handwriting to contaminate another section's extraction. Accuracy and correct field association remain essential. When a reading is uncertain, always provide the closest plausible value supported by visible strokes and relevant document context. Never output "Uncertain", null or an empty value.

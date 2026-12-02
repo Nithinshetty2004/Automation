@@ -338,9 +338,10 @@ def call_model(client, model, prompt, contents, cache_name=None):
 # ============================================================
 # REPLY -> THE JSON THE APP EXPECTS
 #
-# Gemini values-only JSON: [presentation date, registration date,
+# Gemini values-only JSON: [presentation date, registration date, page from,
 #                           parties [[role, name, relation]],
 #                           properties [[thana name, khata, khasra]]]
+# Page To is calculated from Page From and the PDF page count.
 #
 # The parser also accepts the prior keyed JSON and tagged lines.
 #
@@ -374,11 +375,13 @@ def _property_from_dict(prop):
     ]
 
 
-def parse_response(response_text):
+def parse_response(response_text, page_count=None):
     text = (response_text or "").strip()
 
     if not text:
         raise ValueError("Gemini returned an empty response")
+    if page_count is not None and (not isinstance(page_count, int) or page_count < 1):
+        raise ValueError(f"page_count must be a positive integer, got {page_count!r}")
 
     json_text = text
     if json_text.startswith("```"):
@@ -392,6 +395,23 @@ def parse_response(response_text):
 
     if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
         parsed = parsed[0]
+
+    if (
+        isinstance(parsed, list)
+        and len(parsed) == 5
+        and isinstance(parsed[0], str)
+        and isinstance(parsed[1], str)
+        and isinstance(parsed[2], str)
+        and isinstance(parsed[3], list)
+        and isinstance(parsed[4], list)
+    ):
+        parsed = {
+            "Presentation Date": parsed[0],
+            "Registration Date": parsed[1],
+            "Page No. From": parsed[2],
+            "Parties": parsed[3],
+            "Properties": parsed[4],
+        }
 
     if (
         isinstance(parsed, list)
@@ -413,12 +433,18 @@ def parse_response(response_text):
             "Presentation Date": _clean(parsed.get("Presentation Date", "")),
             "Registration Date": _clean(parsed.get("Registration Date", "")),
             "Page No. From": _clean(parsed.get("Page No. From", "")),
+            "Page No. To": _clean(parsed.get("Page No. To", "")),
             "Parties": [],
             "Properties": [],
         }
 
         page_match = re.search(r"\d+", data["Page No. From"])
         data["Page No. From"] = page_match.group(0) if page_match else ""
+        if page_count is not None and data["Page No. From"]:
+            data["Page No. To"] = str(int(data["Page No. From"]) + page_count - 1)
+        else:
+            page_to_match = re.search(r"\d+", data["Page No. To"])
+            data["Page No. To"] = page_to_match.group(0) if page_to_match else ""
 
         parties = parsed.get("Parties", [])
         if isinstance(parties, list):
@@ -459,6 +485,7 @@ def parse_response(response_text):
             data["Presentation Date"],
             data["Registration Date"],
             data["Page No. From"],
+            data["Page No. To"],
             data["Parties"],
             data["Properties"],
         )):
@@ -471,6 +498,7 @@ def parse_response(response_text):
         "Presentation Date": "",
         "Registration Date": "",
         "Page No. From": "",
+        "Page No. To": "",
         "Parties": [],
         "Properties": [],
     }
@@ -528,6 +556,9 @@ def parse_response(response_text):
             "Gemini response was neither valid extraction JSON nor recognised "
             f"tagged lines. Response starts with: {text[:300]!r}"
         )
+
+    if page_count is not None and data["Page No. From"]:
+        data["Page No. To"] = str(int(data["Page No. From"]) + page_count - 1)
 
     return data
 
@@ -676,7 +707,7 @@ def process_pdf(client, pdf_path, model, output_dir, cache_name):
     if "MAX_TOKENS" in finish:
         print(f"WARNING: reply hit max_output_tokens ({MAX_OUTPUT_TOKENS[level]}); it is likely truncated")
 
-    extracted_data = parse_response(response.text)
+    extracted_data = parse_response(response.text, page_count=page_count)
 
     deed_output_path = pdf_path.parent / f"{pdf_path.stem}_extracted.json"
     central_output_path = output_dir / model / f"{pdf_path.stem}.json"

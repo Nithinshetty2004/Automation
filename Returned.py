@@ -156,3 +156,24 @@ def load_extracted(folder):
         "lookup_notes": lookup_notes,
     }
     return meta, values
+
+
+def save_page_range(folder, meta, page_from, page_to):
+    """Persist the final portal page range in the extracted JSON in this deed folder."""
+    path = extracted_path(folder, meta)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot update page range in {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"cannot update page range in {path}: extracted JSON must be an object")
+
+    data["Page No. From"] = str(page_from)
+    data["Page No. To"] = str(page_to)
+    temporary_path = path.with_suffix(".json.tmp")
+    temporary_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary_path, path)
+    log(f"JSON: saved assigned page range {page_from}-{page_to} to {path}")

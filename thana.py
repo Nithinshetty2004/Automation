@@ -17,8 +17,8 @@ THANA_SHEET = os.getenv("THANA_SHEET", "").strip() or None
 RETURNED_DIR = Path(os.getenv("RETURNED_DIR", "returned_data"))
 MISSING_CSV = RETURNED_DIR / "missing_thana.csv"
 COLUMNS = {"sro name": "sro", "circle name": "circle", "thana no": "thana", "village name": "village"}
-# Fuzzy village matching. A match is accepted only if it scores at least FUZZY_MIN and beats the
-# runner-up by FUZZY_MARGIN. Anything weaker is held for review instead of guessed.
+# Fuzzy village matching always chooses the closest available match; FUZZY_MIN and FUZZY_MARGIN
+# identify low-confidence and close-runner-up matches in review notes.
 FUZZY_MIN = float(os.getenv("THANA_FUZZY_MIN", "0.82"))
 FUZZY_MARGIN = float(os.getenv("THANA_FUZZY_MARGIN", "0.05"))
 
@@ -167,6 +167,11 @@ def _phonetic(value):
     return re.sub(r"(.)\1+", r"\1", text)
 
 
+def _phonetic_similarity(a, b):
+    pa, pb = _phonetic(a), _phonetic(b)
+    return difflib.SequenceMatcher(None, pa, pb).ratio()
+
+
 def _similarity(a, b):
     ca, cb = _compact(a), _compact(b)
     if ca and ca == cb:
@@ -176,28 +181,22 @@ def _similarity(a, b):
         return 0.97
     return max(
         difflib.SequenceMatcher(None, ca, cb).ratio(),
-        difflib.SequenceMatcher(None, pa, pb).ratio(),
+        _phonetic_similarity(a, b),
     )
 
 
 def _fuzzy_village(sro_key, village_name):
-    """Return the best SRO-scoped village, preferring the first Excel row on score ties."""
+    """Return the best SRO-scoped village, using sound similarity to break score ties."""
     scored = [
-        (_similarity(village_name, name), name)
+        (_similarity(village_name, name), _phonetic_similarity(village_name, name), name)
         for name in _villages_by_sro.get(sro_key, ())
     ]
-    scored.sort(key=lambda item: item[0], reverse=True)
-    top = [(name, round(score, 2)) for score, name in scored[:3]]
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    top = [(name, round(score, 2)) for score, _, name in scored[:3]]
     if not scored:
         return None, top
-    best_score, best = scored[0]
-    runner_up = scored[1][0] if len(scored) > 1 else 0.0
-    tied = best_score == runner_up
-    # One wrong letter in a very short name is a different village (Mara/Marwa), so be stricter.
-    needed = max(FUZZY_MIN, 0.92) if len(_compact(village_name)) <= 5 else FUZZY_MIN
-    if best_score >= needed and (tied or best_score - runner_up >= FUZZY_MARGIN):
-        return (best, best_score), top
-    return None, top
+    best_score, _, best = scored[0]
+    return (best, best_score), top
 
 
 def _missing(sro, lookup_value, deed, volume, reason):
@@ -274,6 +273,10 @@ def resolve(sro, prop, deed="", volume=""):
                     f"Thana Name {village_name!r} fuzzy-matched to village {target!r} "
                     f"({score:.0%}) for SRO {sro_key!r}"
                 )
+                if score < FUZZY_MIN:
+                    note += f"; below THANA_FUZZY_MIN ({FUZZY_MIN:.0%}), but closest match selected"
+                if len(top) > 1 and score - top[1][1] < FUZZY_MARGIN:
+                    note += f"; closest match chosen over {top[1][0]!r} ({top[1][1]:.0%})"
 
         matching_thanas = {row["thana"] for row, _ in matches}
         if base and base not in matching_thanas:

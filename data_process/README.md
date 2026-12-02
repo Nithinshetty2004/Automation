@@ -131,8 +131,12 @@ deed metadata/details. `thana.py` uses that SRO to limit lookup in
 `THANA_NO.xlsx`. It tries a normalized village-name match, then a whole-word
 match in slash-delimited village-name segments, then fuzzy matching. If more
 than one row matches the deterministic word rule, the first matching Excel row
-is used. Fuzzy matching is controlled by `THANA_FUZZY_MIN` and
-`THANA_FUZZY_MARGIN`; equal fuzzy scores also preserve Excel order.
+is used. Fuzzy matching ranks candidates by the existing compact-text and
+transliteration-normalized similarity score, using phonetic similarity to
+break ties before Excel row order. It always selects the closest available
+candidate. `THANA_FUZZY_MIN` and
+`THANA_FUZZY_MARGIN` identify low-confidence or close-runner-up matches in a
+review note; they do not prevent selecting the closest candidate.
 
 After a successful lookup, the app updates the deed folder's extracted JSON
 property row with the matched full village name and Thana No. The update is
@@ -147,6 +151,8 @@ otherwise it assigns the next range after the highest recorded range.
 Page No. To is calculated as `Page No. From + PDF page count - 1`. If the
 portal rejects the range as already assigned, the existing conflict handler
 records the rejected range and tries the next available one.
+The final assigned Page No. From and Page No. To, including any overlap shift,
+are saved back only to the extracted JSON in that deed's `downloads` folder.
 
 `fill.py` fills and verifies:
 
@@ -154,6 +160,10 @@ records the rejected range and tries the next available one.
    and page range.
 2. **Party** — Executant and Claimant rows.
 3. **Property** — district, SRO, circle/village, Khata No., and Khasra No.
+
+Comma-separated Khasra values in the extracted JSON are added as separate
+portal property rows in the same order, repeating the associated Khata and
+village details.
 
 For an In-Progress deed, existing Party and Property rows are cleared before
 refilling to avoid duplicates. Each fill/save step checks portal responses,
@@ -305,8 +315,8 @@ application code; values explicitly set in `.env` take precedence.
 | `RETURNED_DIR` | `returned_data` | Worklist copy, logs, reports, lookup records |
 | `THANA_FILE` | `THANA_NO.xlsx` | SRO / circle / Thana / village workbook |
 | `THANA_SHEET` | Active worksheet | Optional worksheet name |
-| `THANA_FUZZY_MIN` | `0.82` | Minimum fuzzy village similarity |
-| `THANA_FUZZY_MARGIN` | `0.05` | Minimum lead over the next fuzzy score |
+| `THANA_FUZZY_MIN` | `0.82` | Similarity below which the chosen match is noted as low-confidence |
+| `THANA_FUZZY_MARGIN` | `0.05` | Lead below which the runner-up is noted as close |
 | `AUTO_SUBMIT` | `false` | Submit automatically instead of waiting for manual action |
 | `ALLOW_REVIEW_SUBMIT` | `false` | Permit auto-submit when review notes exist |
 | `MAX_DEEDS` | `1` | Deed limit per run; `0` means unlimited |
