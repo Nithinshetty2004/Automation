@@ -253,6 +253,72 @@ def _khasra_values(value):
     return numbers
 
 
+def _group_properties(properties):
+    """Combine Khasra numbers when Thana and Khata are the same."""
+    grouped = []
+    by_key = {}
+
+    for prop in properties:
+        khata_no = str(prop["khata_no"]).strip()
+        thana_no = str(prop["thana_no"]).strip()
+        key = (thana_no, khata_no)
+        values = _khasra_values(prop["khasra_no"])
+
+        if key not in by_key:
+            row = dict(prop)
+            row["khasra_no"] = []
+            by_key[key] = row
+            grouped.append(row)
+
+        merged = by_key[key]["khasra_no"]
+        for khasra_no in values:
+            if khasra_no not in merged:
+                merged.append(khasra_no)
+
+    for prop in grouped:
+        prop["khasra_no"] = ",".join(prop["khasra_no"])
+
+    return grouped
+
+
+def _fill_khasra_field(page, value):
+    loc = page.locator("#khasra_no")
+    variants = [
+        value,
+        value.replace(" ", ""),
+        value.replace(",", ", "),
+    ]
+
+    for variant in dict.fromkeys(variants):
+        loc.fill(variant)
+        page.wait_for_timeout(200)
+        got = loc.input_value()
+        if got:
+            loc.press("Tab")
+            page.wait_for_timeout(200)
+            got = loc.input_value()
+            if got:
+                log(f"Khasra No.: {got}")
+                return got
+
+        loc.fill("")
+        loc.press_sequentially(variant, delay=30)
+        page.wait_for_timeout(200)
+        got = loc.input_value()
+        if got:
+            loc.press("Tab")
+            page.wait_for_timeout(200)
+            got = loc.input_value()
+            if got:
+                log(f"Khasra No.: {got}")
+                return got
+
+    raise RuntimeError(
+        f"Khasra No.: wanted {value!r} but the field remained empty "
+        "after comma-separated and sequential entry retries"
+    )
+
+
 def _fill_property(page, act, values):
     log("Filling Property tab...")
     open_tab(page, "nav-property-tab", "nav-property")
@@ -265,32 +331,37 @@ def _fill_property(page, act, values):
         raise RuntimeError("Volume Details did not show a District and Registration Office")
     log(f"Volume Details -> District: {district!r}, Registration Office: {sro!r}")
 
-    total_rows = sum(len(_khasra_values(prop["khasra_no"])) for prop in values["properties"])
+    properties = _group_properties(values["properties"])
+    total_rows = len(properties)
     row_number = 0
-    for prop in values["properties"]:
-        for khasra_no in _khasra_values(prop["khasra_no"]):
-            row_number += 1
-            fill_property_input(page, "#prop_district", "#prop_district_suggestions", "#prop_district_id", district, "Property District")
-            page.wait_for_timeout(500)
-            fill_property_input(page, "#prop_sro", "#prop_sro_suggestions", "#prop_sro_id", sro, "Property Registration Office")
-            page.wait_for_timeout(500)
-            _pick_circle_and_village(page, prop)
-            page.wait_for_timeout(400)
-            fill_field(page, "#khata_no", prop["khata_no"], "Khata No.")
-            fill_field(page, "#khasra_no", khasra_no, "Khasra No.")
-            act.check(f"Property {row_number} fields")
-
-            page.locator("#createpropbtn").click()
-            act.wait_for_event(timeout_ms=5000)
-            act.check(f"Add Property {row_number}")
-            wait_row(page, PROPERTY_ROWS, [prop["khata_no"], khasra_no])
-            count = _row_count(page, PROPERTY_ROWS)
-            if count != row_number:
-                raise RuntimeError(f"After adding property {row_number} the table has {count} row(s)")
-            log(
-                f"Property {row_number}/{total_rows} verified: "
-                f"Khata {prop['khata_no']}, Khasra {khasra_no}"
+    for prop in properties:
+        row_number += 1
+        khasra_no = prop["khasra_no"]
+        fill_property_input(page, "#prop_district", "#prop_district_suggestions", "#prop_district_id", district, "Property District")
+        page.wait_for_timeout(500)
+        fill_property_input(page, "#prop_sro", "#prop_sro_suggestions", "#prop_sro_id", sro, "Property Registration Office")
+        page.wait_for_timeout(500)
+        _pick_circle_and_village(page, prop)
+        page.wait_for_timeout(400)
+        fill_field(page, "#khata_no", prop["khata_no"], "Khata No.")
+        khasra_entered = _fill_khasra_field(page, khasra_no)
+        if khasra_entered.replace(" ", "") != khasra_no.replace(" ", ""):
+            raise RuntimeError(
+                f"Khasra No.: wanted {khasra_no!r} but the field shows {khasra_entered!r}"
             )
+        act.check(f"Property {row_number} fields")
+
+        page.locator("#createpropbtn").click()
+        act.wait_for_event(timeout_ms=5000)
+        act.check(f"Add Property {row_number}")
+        wait_row(page, PROPERTY_ROWS, [prop["khata_no"], khasra_no])
+        count = _row_count(page, PROPERTY_ROWS)
+        if count != row_number:
+            raise RuntimeError(f"After adding property {row_number} the table has {count} row(s)")
+        log(
+            f"Property {row_number}/{total_rows} verified: "
+            f"Khata {prop['khata_no']}, Khasra {khasra_no}"
+        )
 
     if page.locator("#nav-property button:visible", has_text="Save").count() > 0:
         log("Separate Save button found in the Property tab. Saving...")

@@ -66,6 +66,7 @@ def _fix_years(data, meta, name):
         fixed = presented.strftime("%d-%m-%Y")
         log(f"Presentation Year fix: Presentation Date {presentation} -> {fixed} (from {name})")
         presentation = fixed
+        data["Presentation Date"] = fixed
 
     vol_year = _volume_year(meta)
     if vol_year is not None and registered.year != vol_year:
@@ -76,9 +77,19 @@ def _fix_years(data, meta, name):
         fixed = registered.strftime("%d-%m-%Y")
         log(f"Volume Year fix: Registration Date {registration} -> {fixed} (Volume Year {vol_year}, from {name})")
         registration = fixed
+        data["Registration Date"] = fixed
 
     if registered < presented:
-        raise ValueError(f"{name}: Registration Date {registration} is before Presentation Date {presentation}")
+        original_presentation = presentation
+        original_registration = registration
+        presentation, registration = original_registration, original_presentation
+        presented, registered = registered, presented
+        data["Presentation Date"] = presentation
+        data["Registration Date"] = registration
+        log(
+            f"Date swap fix: Presentation Date {original_presentation} and "
+            f"Registration Date {original_registration} swapped"
+        )
     return presentation, registration
 
 
@@ -103,6 +114,8 @@ def load_extracted(folder):
     problems = validate(data, meta)
     if problems:
         raise ValueError(f"{path.name} failed validation: " + "; ".join(problems))
+    original_presentation = _s(data["Presentation Date"])
+    original_registration = _s(data["Registration Date"])
     presentation_date, registration_date = _fix_years(data, meta, path.name)
 
     sro = _volume_sro(meta, folder)
@@ -123,7 +136,10 @@ def load_extracted(folder):
             "khasra_no": _s(prop["Khasra No"]),
         })
 
-    updated = False
+    updated = (
+        original_presentation != presentation_date
+        or original_registration != registration_date
+    )
     for row, (thana_name, thana_no) in zip(data["Properties"], resolved_thanas):
         if not thana_name:
             continue
@@ -138,7 +154,7 @@ def load_extracted(folder):
             encoding="utf-8",
         )
         os.replace(temporary_path, path)
-        log(f"JSON: saved resolved Thana names and numbers to {path}")
+        log(f"JSON: saved normalized dates and resolved Thana names/numbers to {path}")
 
     values = {
         "presentation_date": presentation_date,

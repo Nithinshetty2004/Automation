@@ -162,7 +162,7 @@ def _resolve_pages(state, sig, deed, folder, meta, values):
     )
 
     hint = str(values.get("page_from_hint") or "").strip()
-    if hint.isdigit() and int(hint) >= 1:
+    if hint.isdigit() and 1 <= int(hint) <= 999:
         hint_start = int(hint)
         hint_end = hint_start + page_count - 1
         overlaps = [(a, b) for a, b in used if hint_start <= b and a <= hint_end]
@@ -174,6 +174,11 @@ def _resolve_pages(state, sig, deed, folder, meta, values):
         else:
             start = hint_start
             note = f"Page No. From {hint_start} read from the deed; Page No. To from {page_count} PDF pages"
+    elif hint.isdigit() and int(hint) > 999:
+        note = (
+            f"Page No. From {hint} read from the deed is outside the portal's 1-999 range; "
+            f"assigned consecutively as {start}-{start + page_count - 1}"
+        )
     elif hint:
         note = f"Page No. From {hint!r} read from the deed is not a number; assigned consecutively"
 

@@ -108,7 +108,14 @@ class State:
 
     def used_page_ranges(self, sig, exclude=None):
         pages = self.data["pages"].get(sig, {})
-        return [(int(a), int(b)) for deed, (a, b) in pages.items() if deed != str(exclude)]
+        ranges = []
+        for deed, (a, b) in pages.items():
+            if deed == str(exclude):
+                continue
+            start, end = int(a), int(b)
+            if 1 <= start <= 999 and 1 <= end <= 999:
+                ranges.append((start, end))
+        return ranges
 
     def set_pages(self, sig, deed, start, end):
         self.data["pages"].setdefault(sig, {})[str(deed)] = [int(start), int(end)]

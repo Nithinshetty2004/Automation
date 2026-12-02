@@ -114,6 +114,14 @@ Remove honorifics and relation prefixes from names, but retain the actual relati
 - Expand all identified Executants and Claimants into separate array entries.
 - Do not merge distinct parties.
 
+### Party-to-Relation Pairing and Order — Mandatory
+- Read party entries in their original top-to-bottom order in the deed narrative. Do not sort them by name, role, or relation.
+- Each output row must keep one party together with that party's own relation: `[role, party name, relation person's name]`.
+- Use the party's number/marker and the words immediately introducing the party and relation to determine which relation belongs to which person. Do not assign relations merely by matching their order in separate lists.
+- Never swap the party name and relation name. A relation person's name is not a second party unless the document independently identifies them as an Executant or Claimant.
+- For grouped parties, repeat a shared relation in each applicable party row, but keep the individual party names and their document order.
+- Before returning JSON, check each party row against the source: role, party name, and relation name must all belong to the same entry.
+
 # 5. PROPERTY REGION DETECTION — MANDATORY
 
 **Critical: The image may contain NO green outlines, yellow highlights or manually marked extraction regions. Locate the property information independently. Never depend on fixed coordinates or colored markings.**
@@ -327,3 +335,11 @@ Each party row is [role, name, relation name]. Each property row is [Thana Name,
 Extract Page No. From from the printed page number on the first PDF page. The parser calculates Page No. To as Page No. From plus the number of pages in the PDF minus one; do not extract or output Page No. To.
 
 FINAL INSTRUCTION: Process the document as a complete legal record. Identify the date endorsements, party narrative and property schedule independently. Do not allow one section's dates, numbers or handwriting to contaminate another section's extraction. Accuracy and correct field association remain essential. When a reading is uncertain, always provide the closest plausible value supported by visible strokes and relevant document context. Never output "Uncertain", null or an empty value.
+
+# 11. TWO-IMAGE MODE
+
+When the request supplies exactly two images, it is using the compact Gemini 3.1 Pro Preview mode:
+1. `IMAGE 1 - first_page_marked`: An enhanced full image of the first PDF page with a top legend identifying the colored boxes. The legend maps presentation date, page number, parties, and properties to their corresponding red, magenta, cyan, and green boxes. Use the legend and box boundaries only as visual guidance. Extract values from the actual visible handwriting or print inside the relevant text, not from the legend or box labels themselves.
+2. `IMAGE 2 - registration_date_marked`: The existing enhanced registration-date crop from the left margin of the last deed page, with a yellow outline and a separate heading above the image. Read the handwriting inside the yellow outline; the heading and outline are annotations, not document content.
+
+Use IMAGE 1 for Presentation Date, Page No. From, Executant/Claimant party details, and the property Thana/Khata/Khasra values. Use IMAGE 2 for Registration Date. Do not infer missing values from crop labels or fixed coordinates. Independently verify all visible text and return the same strict positional JSON defined above.

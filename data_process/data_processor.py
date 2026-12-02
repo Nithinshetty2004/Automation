@@ -38,6 +38,15 @@ API_KEY = os.getenv("GEMINI_API_KEY", "")
 # ============================================================
 
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+CACHE_PROMPT_ENABLED = os.getenv("CACHE_PROMPT", "true").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+try:
+    CACHE_HOURS = float(os.getenv("CACHE_HOURS", "1"))
+except ValueError:
+    CACHE_HOURS = 1.0
+if CACHE_HOURS <= 0:
+    CACHE_HOURS = 1.0
 JPEG_QUALITY = 93
 
 USD_TO_INR = 87.0
@@ -46,6 +55,10 @@ USD_TO_INR = 87.0
 CROP_ORDER = [
     "presentation_date", "registration_date", "page_no_top",
     "parties", "properties", "properties_continued",
+]
+PRO_PREVIEW_CROP_ORDER = [
+    "first_page_marked",
+    "registration_date_marked",
 ]
 
 # Reply format. The parser accepts JSON or the tagged lines (PD|, E|, ...).
@@ -171,19 +184,28 @@ def encode_jpeg(path):
     return buffer.tobytes()
 
 
-def build_contents(deed_dir):
+def build_contents(deed_dir, model=None):
     contents = []
     sent = 0
+    crop_order = (
+        PRO_PREVIEW_CROP_ORDER
+        if model and model.startswith("gemini-3.1-pro-preview")
+        else CROP_ORDER
+    )
+    mode = "compact 2-image" if model and model.startswith("gemini-3.1-pro-preview") else "legacy 6-image"
+    print(f"Gemini payload mode: {mode}")
 
-    for number, name in enumerate(CROP_ORDER, 1):
+    for number, name in enumerate(crop_order, 1):
         path = deed_dir / f"{name}.png"
 
         if path.exists():
             contents.append(f"IMAGE {number} - {name}:")
             contents.append(types.Part.from_bytes(data=encode_jpeg(path), mime_type="image/jpeg"))
             sent += 1
+            print(f"Gemini upload {number}/{len(crop_order)}: {path.name} (JPEG)")
         else:
             contents.append(f"IMAGE {number} - {name}: (not available)")
+            print(f"Gemini upload {number}/{len(crop_order)}: SKIPPED {path.name} (crop not available)")
 
     if sent == 0:
         raise RuntimeError(f"No crops were produced in {deed_dir}")
@@ -677,10 +699,11 @@ def process_pdf(client, pdf_path, model, output_dir, cache_name):
 
     prompt = load_prompt()
     deed_dir, page_count = prepare_crops(pdf_path)
-    contents, image_count = build_contents(deed_dir)
+    contents, image_count = build_contents(deed_dir, model=model)
 
     print(f"Pages in PDF    : {page_count}")
     print(f"Images prepared : {image_count}")
+    print(f"Gemini API call : model={model}, images={image_count}")
 
     response, level = call_model(
         client=client,
@@ -750,8 +773,13 @@ def main():
     parser.add_argument("--dpi", type=int, default=None,
                         help="Ignored. Kept so existing callers don't break; "
                              "rendering uses RENDER_DPI in deed_crop_and_enhance.py")
-    parser.add_argument("--no-cache", action="store_true", help="Disable the prompt cache")
-    parser.add_argument("--cache-hours", type=float, default=1.0,
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        default=not CACHE_PROMPT_ENABLED,
+        help="Disable the prompt cache (default follows CACHE_PROMPT in .env)",
+    )
+    parser.add_argument("--cache-hours", type=float, default=CACHE_HOURS,
                         help="Cache lifetime. Extended on every run.")
     parser.add_argument("--delete-cache", action="store_true",
                         help="Delete the prompt cache after processing")

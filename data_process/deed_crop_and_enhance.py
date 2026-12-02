@@ -552,6 +552,124 @@ def process_pdf(pdf_path: Path, out_root: Path) -> dict:
             "enhance": ENHANCE_MODE.get(name, "color"),
         }
 
+    # Additional Gemini 3.1 Pro Preview input: one enhanced, fully marked first
+    # page plus the existing registration-date crop. The separate crops above
+    # remain unchanged for all existing models and workflows.
+    marked_page = enhance_crop(first.img, "color")
+    mh, mw = marked_page.shape[:2]
+    fh, fw = first.img.shape[:2]
+    sx = mw / fw
+    sy = mh / fh
+    marked_boxes = [
+        ("presentation_date", left_strip_box(first), (0, 0, 255)),
+        ("page_no_top", page_no_box(first), (255, 0, 255)),
+        ("parties", parties_box(first), (255, 180, 0)),
+        ("properties", properties_box(first), (0, 255, 0)),
+    ]
+    thickness = max(2, mw // 450)
+    legend_height = max(150, mw // 12)
+    legend = np.full((legend_height, mw, 3), 255, dtype=np.uint8)
+    font_scale = max(0.65, mw / 2600.0)
+    legend_text_thickness = max(2, mw // 700)
+    legend_x = mw // 4
+    chip_size = max(24, min(54, legend_height // 3))
+    chip_y = (legend_height - chip_size) // 2
+    text_y = chip_y + chip_size - max(4, chip_size // 6)
+    for index, (name, _, color) in enumerate(marked_boxes):
+        chip_x = index * legend_x + 24
+        cv2.rectangle(
+            legend,
+            (chip_x, chip_y),
+            (chip_x + chip_size, chip_y + chip_size),
+            color,
+            -1,
+        )
+        cv2.putText(
+            legend,
+            name,
+            (chip_x + chip_size + 18, text_y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            (25, 25, 25),
+            legend_text_thickness,
+            cv2.LINE_AA,
+        )
+    marked_page = np.vstack((legend, marked_page))
+    mh = marked_page.shape[0]
+
+    for name, (x0, y0, x1, y1), color in marked_boxes:
+        sx0, sy0 = int(x0 * sx), int(y0 * sy)
+        sx1, sy1 = int(x1 * sx), int(y1 * sy)
+        sy0 += legend_height
+        sy1 += legend_height
+        cv2.rectangle(marked_page, (sx0, sy0), (sx1, sy1), color, thickness)
+    cv2.imwrite(
+        str(out_dir / "first_page_marked.png"),
+        marked_page,
+        [cv2.IMWRITE_PNG_COMPRESSION, 3],
+    )
+    manifest["crops"]["first_page_marked"] = {
+        "file": "first_page_marked.png",
+        "source_page": "first",
+        "enhance": "color",
+        "marked_boxes": [
+            {"name": name, "box_xyxy": [int(x0 * sx), int(y0 * sy) + legend_height,
+                                        int(x1 * sx), int(y1 * sy) + legend_height]}
+            for name, (x0, y0, x1, y1), _ in marked_boxes
+        ],
+    }
+
+    registration_crop_path = out_dir / "registration_date.png"
+    registration_crop = cv2.imread(str(registration_crop_path), cv2.IMREAD_COLOR)
+    if registration_crop is None:
+        raise RuntimeError(f"Could not read registration-date crop: {registration_crop_path}")
+    rh, rw = registration_crop.shape[:2]
+    registration_header_height = max(72, rw // 10)
+    registration_marked = np.full(
+        (rh + registration_header_height, rw, 3), 255, dtype=np.uint8
+    )
+    registration_marked[registration_header_height:] = registration_crop
+    registration_color = (0, 210, 255)
+    registration_thickness = max(3, rw // 250)
+    cv2.rectangle(
+        registration_marked,
+        (registration_thickness // 2, registration_header_height),
+        (rw - 1 - registration_thickness // 2,
+         rh + registration_header_height - 1),
+        registration_color,
+        registration_thickness,
+    )
+    chip_size = max(24, registration_header_height // 2)
+    chip_y = (registration_header_height - chip_size) // 2
+    cv2.rectangle(
+        registration_marked,
+        (16, chip_y),
+        (16 + chip_size, chip_y + chip_size),
+        registration_color,
+        -1,
+    )
+    cv2.putText(
+        registration_marked,
+        "REGISTRATION DATE - READ THE HANDWRITING INSIDE THE BOX",
+        (32 + chip_size, registration_header_height * 2 // 3),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        max(0.55, rw / 1700.0),
+        (25, 25, 25),
+        max(1, rw // 700),
+        cv2.LINE_AA,
+    )
+    cv2.imwrite(
+        str(out_dir / "registration_date_marked.png"),
+        registration_marked,
+        [cv2.IMWRITE_PNG_COMPRESSION, 3],
+    )
+    manifest["crops"]["registration_date_marked"] = {
+        "file": "registration_date_marked.png",
+        "source_page": "last",
+        "enhance": "color",
+        "box_color": "yellow",
+    }
+
     if SAVE_DEBUG_IMAGES:
         groups = {}
         for name, (lay, box, label) in jobs.items():
