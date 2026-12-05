@@ -137,15 +137,19 @@ def _prep(c, h=96):
 
 
 def solve_captcha(image_path):
-    """Segment the enhanced CAPTCHA and OCR each character. Returns the guess or ''."""
     try:
+        log("OCR: loading model")
         dd = _get_ocr()
-        result = ""
+        log("OCR: model ready, segmenting")
+        crops = _segment(image_path)
+        log(f"OCR: {len(crops)} segments")
 
-        for crop in _segment(image_path):
+        result = ""
+        for i, crop in enumerate(crops):
             img = _prep(crop)
             d = dd.classification(cv2.imencode(".png", img)[1].tobytes()).upper()
             d = re.sub(r"[^A-Z0-9]", "", d)
+            log(f"OCR: segment {i} -> {d or '?'}")
             result += d[:1] if d and d[0] in CHARS else "?"
 
         return result
