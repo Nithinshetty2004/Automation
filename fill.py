@@ -173,27 +173,47 @@ def _fill_party(page, act, values):
 
 
 def _village_name_sim(option_text, village):
-    text = re.sub(r"\(\s*\d+\s*\)\s*$", "", option_text)
-    return difflib.SequenceMatcher(None, Forms.norm(text), Forms.norm(village)).ratio()
+    text = re.sub(r"\s*\([^()]*\)\s*$", "", str(option_text))
+    option_names = [Forms.norm(part) for part in text.split("/") if Forms.norm(part)]
+    village_names = [Forms.norm(part) for part in str(village).split("/") if Forms.norm(part)]
+    return max(
+        (
+            difflib.SequenceMatcher(None, option_name, village_name).ratio()
+            for option_name in option_names
+            for village_name in village_names
+        ),
+        default=0,
+    )
 
 
 def _try_village(page, thana_no, villages, what="Property Village/Thana"):
     """Type the Thana No in Village/Thana and click a matching option. Returns the chosen text or None."""
     inp = page.locator("#prop_village")
     items = page.locator("#prop_village_suggestions li")
-    suffix = re.compile(rf"\(\s*0*{re.escape(thana_no)}\s*\)\s*$")
-    attempts = [thana_no] + ([thana_no[:-1]] if len(thana_no) > 1 else [])
+    suffix = re.compile(rf"\(\s*0*{re.escape(thana_no)}(?:\s*/[^()]*)?\s*\)\s*$")
+    search_names = list(dict.fromkeys([str(v).strip() for v in villages if str(v).strip()]))
+    attempts = [(thana_no, "thana")]
+    if len(thana_no) > 1:
+        attempts.append((thana_no[:-1], "thana"))
+    for name in search_names:
+        attempts.append((name, "name"))
+        attempts.extend((name[:length], "name") for length in range(len(name) - 1, 1, -1))
+    attempts.append(("", "fallback"))
+    attempts = list(dict.fromkeys(attempts))
 
-    for n, text in enumerate(attempts):
+    for text, search_mode in attempts:
         inp.scroll_into_view_if_needed()
         inp.click()
         inp.fill("")
-        inp.press_sequentially(text, delay=40)
-        inp.dispatch_event("input")
-        inp.dispatch_event("keyup")
+        if text:
+            inp.press_sequentially(text, delay=40)
+            inp.dispatch_event("input")
+            inp.dispatch_event("keyup")
+        else:
+            inp.press("ArrowDown")
         page.wait_for_timeout(800)
         if items.count() == 0:
-            log(f"{what}: no options after typing {text!r}")
+            log(f"{what}: no options after searching {text!r}")
             continue
         page.locator("#prop_village_suggestions").evaluate("e => e.style.display = 'block'")
         texts = [t.strip() for t in items.all_inner_texts()]
@@ -206,16 +226,23 @@ def _try_village(page, thana_no, villages, what="Property Village/Thana"):
         if hits:
             idx = max(hits, key=score)
             if len(hits) > 1:
-                log(f"{what}: {len(hits)} options end with ({thana_no}); took the closest to {villages}")
-        elif n < len(attempts) - 1:
-            log(f"{what}: no option ends with ({thana_no}); backspacing one character")
-            continue
+                log(f"{what}: {len(hits)} options match Thana No {thana_no}; took the closest to {villages}")
         else:
-            idx = max(range(len(texts)), key=score)
-            if score(idx) < VILLAGE_FUZZY_MIN:
-                log(f"{what}: closest option {texts[idx]!r} is too different from {villages}")
-                return None
-            log(f"WARNING: {what}: no option ends with ({thana_no}); took closest {texts[idx]!r} to {villages}")
+            exact = [
+                i for i, t in enumerate(texts)
+                if max(_village_name_sim(t, v) for v in villages) >= 0.99
+            ]
+            if exact:
+                idx = max(exact, key=score)
+            elif search_mode == "name":
+                idx = max(range(len(texts)), key=score)
+                if score(idx) < max(VILLAGE_FUZZY_MIN, 0.82):
+                    log(f"{what}: name search {text!r} returned no close village match")
+                    continue
+                log(f"WARNING: {what}: no exact Thana suffix; name search matched {texts[idx]!r} to {villages}")
+            else:
+                log(f"{what}: options did not match Thana No {thana_no} or village name; trying fallback")
+                continue
         items.nth(idx).click(force=True)
         page.wait_for_timeout(300)
         log(f"{what}: selected {texts[idx]!r} (field shows {inp.input_value()!r})")
@@ -238,7 +265,11 @@ def _pick_circle_and_village(page, prop):
         )
         log(f"Property Circle: field shows {page.locator('#prop_circle').input_value()!r}")
         page.wait_for_timeout(1000)
-        if _try_village(page, prop["thana_no"], cand["villages"]):
+        villages = list(dict.fromkeys([
+            *cand["villages"],
+            *(prop.get("search_names") or []),
+        ]))
+        if _try_village(page, prop["thana_no"], [v for v in villages if v]):
             return
         log(f"Property: no village for Thana No {prop['thana_no']} under circle {cand['circle']!r}")
     raise RuntimeError(

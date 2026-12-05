@@ -19,6 +19,18 @@ def _s(value):
     return "" if value is None else str(value).strip()
 
 
+def _deduplicate_party_rows(rows):
+    unique = []
+    seen = set()
+    for row in rows:
+        key = tuple(" ".join(_s(value).split()).casefold() for value in row)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(row)
+    return unique
+
+
 def _volume_year(meta):
     row = meta.get("list_row")
     if isinstance(row, list) and len(row) > 2 and str(row[2]).strip().isdigit():
@@ -119,6 +131,12 @@ def load_extracted(folder):
     presentation_date, registration_date = _fix_years(data, meta, path.name)
 
     sro = _volume_sro(meta, folder)
+    original_parties = data["Parties"]
+    unique_parties = _deduplicate_party_rows(original_parties)
+    removed_party_count = len(original_parties) - len(unique_parties)
+    if removed_party_count:
+        data["Parties"] = unique_parties
+        log(f"JSON: removed {removed_party_count} exact duplicate party row(s)")
     party_records = decode_records(data, "Parties", PARTY_FIELDS)
     property_records = decode_records(data, "Properties", PROPERTY_FIELDS)
     properties = []
@@ -132,6 +150,10 @@ def load_extracted(folder):
         properties.append({
             "thana_no": found["thana_no"],
             "candidates": found["candidates"],
+            "search_names": list(dict.fromkeys([
+                _s(prop["Thana Name"]),
+                found.get("thana_name") or "",
+            ])),
             "khata_no": _s(prop["Khata No"]),
             "khasra_no": _s(prop["Khasra No"]),
         })
@@ -139,6 +161,7 @@ def load_extracted(folder):
     updated = (
         original_presentation != presentation_date
         or original_registration != registration_date
+        or removed_party_count > 0
     )
     for row, (thana_name, thana_no) in zip(data["Properties"], resolved_thanas):
         if not thana_name:
@@ -154,7 +177,7 @@ def load_extracted(folder):
             encoding="utf-8",
         )
         os.replace(temporary_path, path)
-        log(f"JSON: saved normalized dates and resolved Thana names/numbers to {path}")
+        log(f"JSON: saved normalized dates, deduplicated parties, and resolved Thana names/numbers to {path}")
 
     values = {
         "presentation_date": presentation_date,
