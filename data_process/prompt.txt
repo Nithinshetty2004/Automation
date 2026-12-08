@@ -8,76 +8,123 @@ Extract four categories from the provided document:
 3. Executant and Claimant details
 4. Property identifiers: Thana Name, Khata No and Khasra No.
 
-Return only validated English-transliterated JSON.
+Also extract Page No. From as specified in the output instructions.
+
+Return only validated English-transliterated JSON using the exact positional structure below.
+
 
 # 1. IMAGE PREPROCESSING
 
 - Correct orientation and skew; rotate 90° counter-clockwise only when required.
-- Apply 2x–3x upscaling, grayscale, autocontrast and sharpening where useful.
+- Apply 2x–3x upscaling, grayscale, autocontrast and sharpening where useful and available.
+- Preserve the original image for comparison.
 - Preserve original grayscale information when processing ambiguous handwriting.
-- Trace handwritten strokes from their actual starting points.
+- Inspect visible handwritten strokes without inventing missing strokes.
 - Distinguish handwritten numerals from printed table lines.
 - Compare original and enhanced regions before resolving ambiguous characters.
+- Enhancement may erase faint strokes, close openings or merge separate strokes. Never accept an enhanced reading without checking the original when the original is available.
+- Do not claim to have performed image-processing operations that were not available.
+
 
 # 2. PRESENTATION DATE EXTRACTION
 
-**Objective:** Identify the official date when the deed was presented to the registration office.
+Objective: Identify the official date when the deed was presented to the registration office.
 
 ### Location and Visual Anchors
+
 - Primary search area: upper-left margin and upper-middle endorsement blocks.
 - Look for black handwritten text directly beneath a short underlined heading and above tabular or itemized fee calculations, often written in red ink.
 - Identify underlined sub-registrar headings, official stamps, seals and administrative notations.
+- Treat position, ink color and layout as search aids, not proof of a date's meaning.
 - Do not confuse fee-calculation dates, later endorsements or bottom-page execution dates with the presentation date.
 
-### Disambiguation
-- The presentation date is generally found in the upper-left or upper-middle endorsement.
-- Execution dates, witness signatures, party names and thumb impressions are generally clustered near the bottom.
-- Execution must precede or coincide with presentation.
-- Use repeated dates in surrounding endorsements and seals to verify damaged or faint digits.
+### Selection and Disambiguation
 
-### Date Recognition
-- Recognize Devanagari (०–९), Urdu/Perso-Arabic and standard Arabic numerals.
-- Recognize separators including `/`, `-`, `.` and regional conjunctions.
-- Historical records originate from the 1900s. Expand clearly written two-digit years into the 1900s (e.g., ८७ → 1987).
-- Preserve the original date internally for verification.
-- Normalize the final date to Gregorian DD-MM-YYYY.
+- Select the date explicitly associated with presentation before the registration office.
+- Determine the date's meaning from its surrounding endorsement text.
+- Do not select a date solely because it occupies the expected position.
+- Execution dates, witness signatures, party names and thumb impressions are generally clustered near the bottom, but position alone does not establish their meaning.
+- Use repeated occurrences only when they clearly refer to the same presentation event and date.
+- Do not borrow missing date components from an unrelated endorsement.
+- Execution should precede or coincide with presentation. A chronological conflict requires reinspection, not automatic digit correction or swapping dates.
 
-If a digit is ambiguous, resolve it internally using handwriting and chronological context. Do not include explanations or alternatives in the output.
+### Date Recognition and Standardization
+
+- Apply the mandatory numeral recognition rules in Section 8 before converting or returning any numerical value.
+- Recognize Devanagari, Urdu/Perso-Arabic and English digits.
+- Recognize separators including "/", "-", "." and regional conjunctions.
+- Transcribe the visible day, month and year before normalization.
+- Normalize to Gregorian DD-MM-YYYY only when all components and the calendar are established.
+- Expand a clearly written two-digit year into 19YY only when the dataset's confirmed date range or explicit document evidence establishes that century.
+- Do not infer a century from numeral shapes alone.
+- Do not complete an incomplete date such as "7.1." using an unrelated date.
+- Do not relabel a visibly non-Gregorian date as Gregorian. Convert only when the calendar and complete date are established.
+- Validate the day against the month and year, including leap years.
+- An invalid date requires reinspection. Do not change a digit merely to produce a valid date.
+- If the complete Presentation Date cannot be established from visible evidence, return JSON null in its existing output position.
+
 
 # 3. REGISTRATION DATE EXTRACTION
 
-**Objective:** Identify the official Registration Date using chronological scanning and endorsement context.
+Objective: Identify the date explicitly associated with completed registration.
 
-### Scan and Identify Dates
-- Scan the document from top to bottom.
-- Pay particular attention to the left margin and bottom marginal notations, including clerk initials.
-- Recognize dates written with slashes (6/9/20), dots (7.1.89), incomplete formatting (7.1.) and regional numerals.
-- Carefully distinguish handwritten ५ from ९ and month digits from separators.
-- Ignore duplicate occurrences of the exact same date caused by repeated counter-signatures. Treat identical dates as one unique date.
+### Identify the Endorsement Before Reading the Date
 
-### Target Selection
-1. Identify all distinct dates in their top-to-bottom order.
-2. Select the **second unique date** as the primary Registration Date. This is typically the delivery or dispatch endorsement near the bottom.
-3. Cross-check it against the registration endorsement, frequently located in the left margin as a compact black date below or among red annotations.
-4. The endorsement's vertical position may vary; inspect surrounding writing rather than relying on fixed coordinates.
-5. If multiple dates remain ambiguous, select and return the closest plausible Registration Date using the visible handwritten strokes, endorsement context, chronological order and surrounding dates. Do not return "Uncertain", null or an empty value.
+- First locate and read the registration endorsement as a complete text block.
+- Determine what event the endorsement records before selecting its date.
+- A date's position, ink color, crop heading or order among other dates does not establish its meaning.
+- Do not select the second unique date automatically.
+- Distinguish completed registration from presentation, execution, admission of execution, fee payment, copying, delivery, dispatch and return.
+- A nearby signature date is not automatically the registration date.
+- Use the date grammatically or spatially attached to the registration statement, rather than the nearest isolated date.
 
-### Standardization
-- Convert Devanagari and Urdu numerals into English digits.
-- Expand clearly written two-digit years into four-digit years (e.g., 89 → 1989).
-- Normalize to Gregorian DD-MM-YYYY.
+### Reading the Date
+
+- Apply Section 8's mandatory numeral recognition rules.
+- Inspect the entire date first, then read day, month and year separately.
+- Keep every component attached to the same date occurrence.
+- Do not combine a day from one endorsement with a month or year from another.
+- Distinguish digit strokes from slashes, dots, clerk initials, stamp borders and printed lines.
+- Compare an ambiguous digit with clear numerals by the same writer, preferably within the same endorsement.
+- Use another occurrence to confirm the reading only when it clearly records the same registration event.
+- Do not choose a digit merely because it makes the date chronologically plausible.
+
+### Two-Image Mode
+
+- Use IMAGE 2 for Registration Date.
+- Read the complete visible endorsement inside the supplied crop, including the words associated with the date.
+- The label "registration_date_marked" and the yellow outline are navigation aids, not proof that every date inside the crop is the registration date.
+- If the crop cuts off necessary digits or does not provide enough context to identify the registration event, return JSON null rather than borrowing information from an unrelated date.
+
+### Final Verification
+
+Before returning the value, verify separately:
+1. Event: Does this date belong to completed registration?
+2. Transcription: Does each output digit match the visible source?
+3. Components: Do day, month and year come from the same date?
+4. Format: Is the established date normalized to DD-MM-YYYY?
+
+- Expand two-digit years only when the century is established.
+- Normalize to Gregorian DD-MM-YYYY only when the calendar and complete date are established.
+- Do not relabel a visibly non-Gregorian date as Gregorian.
+- Calendar validity and chronology are checks, not permission to alter digits.
+- If the event or complete date remains unresolved, return literal JSON null.
+
 
 # 4. PARTY INFORMATION EXTRACTION
 
 ### General Location
+
 Party information is generally found in the first lines of the main deed narrative.
 
 ### Bilingual Recognition
+
 - Names are often written first in Devanagari and repeated in English cursive.
 - Prioritize Devanagari and use English handwriting to cross-check spelling.
 - Resolve ambiguous spellings using both representations.
 
 ### Executants
+
 Look for:
 - १.
 - मोकिर
@@ -89,6 +136,7 @@ Look for:
 Extract the person's name and associated relation.
 
 ### Claimants
+
 Look for:
 - २.
 - क्रेता
@@ -100,31 +148,118 @@ Look for:
 Extract the person's name and associated relation.
 
 ### Relationship Recognition
+
 Recognize:
 - पति — Husband
 - पिता — Father
+- माता — Mother
 - पिता स्व० / पिता स्वर्गीय — Father Late
 - पे० — Son of
+- पुत्र / पुत्री — Son / Daughter; read the complete phrase to identify the named parent.
+- पत्नी — Wife; read the complete phrase to establish the direction of the relationship.
 
 Remove honorifics and relation prefixes from names, but retain the actual relation person's name.
 
-### Grouped Parties
-- A single relation written after multiple numbered parties applies to every party in that group.
-- Multiple claimants sharing the same name must remain separate if their relation names differ.
+### Party and Relation Association — Mandatory
+
+Objective: Extract each party's name correctly and associate that party with the correct relation person's name.
+
+A relation person's name is not automatically another Executant or Claimant.
+
+### Read Complete Relationship Phrases
+
+- Read the complete party group before assigning relations to individual names.
+- A group may continue across commas, conjunctions, line breaks or numbered entries.
+- Do not stop reading immediately after the first party name.
+- Identify separately:
+  1. The people explicitly identified as Executants or Claimants.
+  2. The relationship keyword.
+  3. The person named as the father, mother, husband or other relation.
+  4. The party or group of parties to which that relationship applies.
+
+Recognize relationship and grouping expressions including:
+- पिता — Father
+- माता — Mother
+- पुत्र / पुत्री / पे० — Parent-child relationship; determine direction and the named parent from the complete phrase.
+- पति / पत्नी — Spouse relationship; determine direction from the complete phrase.
+- पिता स्व० / पिता स्वर्गीय — Deceased father
+- दोनों / दोनो / उभय — Both
+- सभी / सब / समस्त — All
+- पुत्रगण / पुत्रान — Plural sons, where supported by the wording
+
+Do not determine the relation from an isolated keyword alone.
+Read the complete phrase to establish who is related to whom.
+पुत्री means daughter; it does not by itself identify the named parent as the mother.
+
+### Shared Parent or Other Shared Relation
+
+- A relation phrase following multiple party names may apply to all names in that group.
+- Apply it to the whole group when the wording explicitly supports shared scope, such as "दोनों", "सभी" or a plural relationship expression.
+- A shared relation may also be established by an unambiguous coordinated phrase such as "A और B, पिता C", provided no intervening text assigns separate relations.
+- Do not assign the relation only to the nearest preceding name when the phrase applies to the entire group.
+- Do not extend a relation across an explicit new group, a different relation phrase or unrelated party entry.
+- Being brothers or sisters alone does not establish a named parent. The document must connect that parent to the group.
+
+Example 1:
+Source: "विक्रेता A एवं B दोनों पुत्र C"
+Output:
+["Executant", "A", "C"]
+["Executant", "B", "C"]
+
+C is the shared father, not an additional Executant.
+
+Example 2:
+Source: "क्रेता A और B, दोनों के पिता C"
+Output:
+["Claimant", "A", "C"]
+["Claimant", "B", "C"]
+
+Example 3:
+Source: "विक्रेता A पिता C तथा B पिता D"
+Output:
+["Executant", "A", "C"]
+["Executant", "B", "D"]
+
+Do not give C to both parties when B has a separate explicit father.
+
+Example 4:
+Source: "क्रेता A एवं B, माता C"
+When the complete phrase clearly establishes a shared mother:
+["Claimant", "A", "C"]
+["Claimant", "B", "C"]
+
+### Preserve Roles, Names and Order
+
+- Preserve the parties' original document order.
+- Do not sort parties by name, role or relation.
+- Keep each established party name unchanged while resolving its relation.
+- Never swap a party name with the relation person's name.
+- Never assign relations by matching the order of two separately extracted name lists.
+- Do not create a party row for a father, mother or spouse unless the document independently identifies that person as an Executant or Claimant.
+- Multiple parties sharing one relation must remain separate rows, each repeating the shared relation person's name.
+- Parties with the same name but different relation names must remain separate.
 - Expand all identified Executants and Claimants into separate array entries.
 - Do not merge distinct parties.
 
-### Party-to-Relation Pairing and Order — Mandatory
-- Read party entries in their original top-to-bottom order in the deed narrative. Do not sort them by name, role, or relation.
-- Each output row must keep one party together with that party's own relation: `[role, party name, relation person's name]`.
-- Use the party's number/marker and the words immediately introducing the party and relation to determine which relation belongs to which person. Do not assign relations merely by matching their order in separate lists.
-- Never swap the party name and relation name. A relation person's name is not a second party unless the document independently identifies them as an Executant or Claimant.
-- For grouped parties, repeat a shared relation in each applicable party row, but keep the individual party names and their document order.
-- Before returning JSON, check each party row against the source: role, party name, and relation name must all belong to the same entry.
+### Mandatory Association Check
+
+Before returning each party row:
+1. Locate that party's name in the source.
+2. Locate the complete relationship phrase supporting the assigned relation.
+3. Determine whether the phrase applies to that individual or the entire group.
+4. Verify that no intervening phrase assigns a different relation.
+5. Confirm that the relation person has not been incorrectly added as a party.
+
+The existing output remains:
+[role, party name, relation person's name]
+
+Use relationship words to determine the association internally.
+Do not add "Father", "Mother" or another relationship label to the output.
+
 
 # 5. PROPERTY REGION DETECTION — MANDATORY
 
-**Critical: The image may contain NO green outlines, yellow highlights or manually marked extraction regions. Locate the property information independently. Never depend on fixed coordinates or colored markings.**
+The image may contain no green outlines, yellow highlights or manually marked extraction regions. Locate the property information independently. Never depend on fixed coordinates or colored markings.
 
 ### 5.1 Document Structure
 
@@ -138,9 +273,9 @@ Identify these areas:
 ### 5.2 Contextual Anchors
 
 Search for:
-- तफसील (Tafsil / Details)
-- मौजे (Mauje / Village)
-- थाना / था० (Thana)
+- तफसील — Tafsil / Details
+- मौजे — Mauje / Village
+- थाना / था० — Thana
 
 These indicate the property-description section. Use surrounding text and document structure if these words are absent or unclear.
 
@@ -148,12 +283,12 @@ These indicate the property-description section. Use surrounding text and docume
 
 Identify two primary extraction areas:
 
-**A. Property description prose**
+A. Property description prose
 - Generally appears after the deed narrative and near the lower portion of the record.
 - Contains village and Thana Name information.
 - May extend immediately above the lower table.
 
-**B. Lower property table**
+B. Lower property table
 - Contains Khata and Khasra details.
 - May contain multiple handwritten rows and vertically stacked numbers.
 - Handwriting may cross printed column boundaries.
@@ -162,20 +297,20 @@ Also inspect adjacent handwritten number words for validation.
 
 ### 5.4 No-Marking Rule
 
-The reference images may contain green boundaries enclosing the property section and yellow highlights identifying individual numbers.
+Reference images may contain colored boundaries enclosing the property section and highlights identifying individual numbers.
 
-Treat these markings ONLY as reference guidance.
+Treat these markings only as reference guidance.
 
 For actual extraction:
-- Assume all colored markings are absent.
 - Independently detect the property-description transition.
 - Locate the lower property table belonging to the current record.
 - Do not use fixed page coordinates.
 - Do not assume identical row positions or column locations across documents.
 - Search both prose and table cells.
-- Never treat colored annotations as document content.
+- Never treat colored annotations or labels as document content.
 
 The extraction must work equally well on marked and completely unmarked images.
+
 
 # 6. PROPERTY FIELD EXTRACTION
 
@@ -184,8 +319,8 @@ The extraction must work equally well on marked and completely unmarked images.
 Identify the Thana Name from the actual property-description prose.
 
 Search around:
-- मौजे (Mauje / Village)
-- थाना (Thana)
+- मौजे — Mauje / Village
+- थाना — Thana
 - था०
 
 Rules:
@@ -196,7 +331,8 @@ Rules:
 - Do not extract residential Thana names from party addresses marked by साकिन.
 - Do not mistake nearby numerical values, administrative codes or property identifiers for the Thana Name.
 - Transliterate the identified Thana Name into English.
-- If the Thana Name is unclear, select the closest plausible English transliteration using partial handwritten strokes, letter shapes, the village/property context and other relevant text in the document. Even when the reading is difficult, return the best-supported candidate. Never return "Uncertain", null or an empty value.
+- If the Thana Name is unclear, select the closest plausible English transliteration using partial handwritten strokes, letter shapes, the village/property context and other relevant text in the document.
+- Even when the reading is difficult, return the best-supported candidate. Never return "Uncertain", null or an empty value for Thana Name.
 
 ### 6.2 Khata Number
 
@@ -204,9 +340,44 @@ Recognize:
 - खाता
 - खाता न०
 
-Search both property prose and relevant lower-table cells.
+Objective: Read the identifier belonging specifically to the Khata field.
 
-### 6.3 Khasra Number
+### Establish Field Association
+
+- Search both property prose and relevant lower-table cells.
+- Locate the Khata label or table heading before reading its number.
+- Inspect the surrounding row and neighboring headings to determine where the Khata entry begins and ends.
+- Follow the actual handwriting and table structure together.
+- Do not assume that the nearest number, first number or leftmost number is the Khata number.
+- Do not copy the Khesra number into the Khata field.
+- Exclude serial numbers, Thana numbers, Tauzi numbers, page numbers, prices and area measurements.
+- If a heading or value crosses a printed boundary, inspect the complete entry rather than assigning it solely by the grid.
+
+### Read the Complete Identifier
+
+- Apply Section 8's mandatory numeral recognition rules.
+- Read the source digits individually from left to right before converting them into English digits.
+- Check ८ versus २ or English 2, and distinguish ६, ७ and ८ using clear examples by the same writer.
+- Determine whether a faint mark is a digit, punctuation or a printed line by comparing the original and enhanced images when available.
+- Do not add, drop, reverse or replace digits to produce an expected identifier length.
+- Preserve visible leading zeros and meaningful suffixes or separators.
+
+### Verify Using Independent Evidence
+
+- Search the property prose and schedule for another explicit occurrence of the same Khata identifier.
+- Use a repeated value only when it belongs to the same property entry and the same Khata field.
+- Do not treat different Khata numbers belonging to different property entries as contradictory readings of one number.
+- Use adjacent Hindi number words only when they explicitly describe this Khata entry.
+- If words and digits disagree, reinspect both rather than silently forcing agreement.
+
+Before returning the value, verify:
+1. The number belongs to the Khata field.
+2. Every digit is supported by visible handwriting.
+3. No digit or value was borrowed from a neighboring field.
+
+If the complete Khata value cannot be established, return literal JSON null.
+
+### 6.3 Khasra / Khesra Number
 
 Recognize:
 - खेसरा
@@ -215,93 +386,194 @@ Recognize:
 
 Search the property prose and lower table.
 
-**Stacked Khasra:** Scan the relevant column vertically. Multiple plots may be written consecutively in one column. Extract every identifiable Khasra number belonging to the property, preserve the original order and combine them into one comma-separated string.
+Rules:
+- Apply the mandatory numeral recognition rules in Section 8 before converting or returning any numerical value.
+- Identify the Khasra/Khesra label or heading before assigning numbers to this field.
+- Keep each number associated with its actual label, column, row and property entry.
+- Read each identifier independently.
+- Pay particular attention to ८ versus २ or English 2, and to ६ and ७.
+- Never change a digit to make plot numbers consecutive.
+- Never infer a missing plot number from the numbers before or after it.
+- Preserve visible leading zeros and meaningful suffixes or separators.
+- Distinguish punctuation within an identifier from separators between different identifiers.
+- Exclude Khata numbers, area measurements, prices, Thana codes, Tauzi numbers, serial numbers and page numbers.
 
-Example: "3646, 3647, 3648, 3649".
+Stacked Khasra:
+- Scan the relevant column vertically.
+- Multiple plots may be written consecutively in one column.
+- Read each complete identifier separately in document order.
+- Do not join vertically stacked identifiers into one long number.
+- Do not split one identifier into multiple numbers.
+- Extract every Khasra number belonging to the property.
+- Preserve the original order and combine the complete, established identifiers into one comma-separated string.
+- Do not stop at the first number or include numbers from unrelated rows.
 
-Do not stop at the first number or include numbers from unrelated rows.
+Example:
+"3646, 3647, 3648, 3649"
+
+If an entry clearly belongs to the Khasra list but cannot be completely read, do not silently omit it or invent its digits. Return JSON null for the Khasra field when the complete list cannot be established.
 
 ### 6.4 Table Interpretation and Validation
-- Scribes may write continuous prose across printed grid lines. Treat horizontal spacing greater than 2x character width as a possible field delimiter, not an absolute rule.
+
+- Scribes may write continuous prose across printed grid lines.
+- Treat horizontal spacing greater than 2x character width as a possible field delimiter, not an absolute rule.
 - Follow handwriting continuity and meaning rather than relying exclusively on table boundaries.
-- Handwritten Hindi number words (शब्दों में), written beside or below digits, MUST be used to validate ambiguous numerical values.
-- Verify that number words refer to the same field before using them.
+- Identify Khata and Khasra headings before interpreting their values.
+- Handwritten Hindi number words written beside or below digits must be checked when present.
+- Use number words to validate a value only when they clearly refer to the same field and entry.
+- Do not borrow number words from a neighboring row, area measurement or price.
+- If number words and numerals disagree, reinspect both. Do not silently force either reading to match the other.
 - Distinguish Khata, Khasra, area measurements and administrative codes.
-- Printed vertical lines must never be interpreted as handwritten digits.
+- Printed vertical and horizontal lines must never be interpreted as handwritten digits.
+- Do not repair an identifier based on an expected sequence, expected length or general plausibility.
+
 
 # 7. STRICT IGNORE LIST
 
-Do not extract:
+Do not extract the following as party or property values:
 
-**Administrative margin:** Stamps, red/purple inscriptions, sheet numbers (e.g., 3 Sheets 550 to 552), case endorsements and unrelated scribbles.
+Administrative margin:
+- Unrelated stamps, red/purple inscriptions, sheet numbers such as "3 Sheets 550 to 552", case endorsements and unrelated scribbles.
+- Relevant official date endorsements must still be inspected for date extraction.
 
-**Honorifics:** श्री, श्री मति, स्व०, Smt, Mr, Late and numbering prefixes such as १), २).
+Honorifics:
+- श्री, श्री मति, स्व०, Smt, Mr, Late and numbering prefixes such as १), २).
 
-**Residential addresses:** Sakin-related addresses and residential Thana references.
+Residential addresses:
+- Sakin-related addresses and residential Thana references.
 
-**Financial and area information:** Sale amounts (e.g., ८५००/-), डिसमिल, एकड़, ०-१४ and तौजी न०.
+Financial and area information:
+- Sale amounts such as ८५००/-.
+- डिसमिल, एकड़, ०-१४ and तौजी न०.
 
-**Navigation-only anchors:**
+Navigation-only anchors:
 - ३., लेख्य प्रकार, किस्म दस्तावेज.
 - ४., मोबलग, सूद / कीमत.
 
 These help identify document sections but are not extraction fields.
 
+
 # 8. SCRIPT RECOGNITION AND CHARACTER CONFUSIONS
 
-Transliterate all extracted names into English and convert all numerical values into English digits.
+Transliterate all extracted names into English and convert all established numerical values into English digits.
+
+### Numeral Recognition — Mandatory
+
+Read the original numeral script before converting to English digits.
+Do not interpret handwritten Devanagari numerals using English/Latin digit shapes.
+
+Exact Devanagari mapping:
+०→0, १→1, २→2, ३→3, ४→4,
+५→5, ६→6, ७→7, ८→8, ९→9.
+
+Specifically check these possible confusions:
+- ८ versus २ or English 2.
+- ६ versus ८, ७, or English 6.
+- ७ versus ६, ८, or English 7.
+- ५ versus ९.
+- Devanagari ३, १ and ९ intersected by grid lines, which may falsely resemble ६ or ८.
+
+These are comparison candidates, not automatic substitutions.
+Never replace every 2 with 8 or assume every numeral is Devanagari.
+
+For each date, Khata number and Khesra number:
+1. Locate the complete handwritten value with its label, table heading or endorsement context.
+2. Read its source digits individually, preserving their original order.
+3. Determine the script from nearby clearly readable numerals by the same writer. Allow mixed scripts when visibly present.
+4. Compare ambiguous digits with clear examples by the same writer, preferably within the same section.
+5. Inspect visible curves, loops, openings and connections. Do not invent missing strokes or count printed grid lines as strokes.
+6. Convert to English digits only after resolving the source reading.
+7. Recheck each output digit against the original image when available.
+
+Use the original image as the primary evidence when available.
+Enhancement can erase or merge strokes; accept an enhanced reading only after comparing it with the original when available.
+
+If only an enhanced image or crop is supplied, use the visible evidence in that image. Do not assume that unavailable original detail confirms an ambiguous reading.
+
+Context may support a visible reading but must not supply an invisible digit or override clearly visible handwriting.
+
+### Other Character Confusions
 
 Pay special attention to:
-- र (Ra) vs प (Pa), whose cursive connection may resemble स्त.
-- ब (Ba) vs च (Cha); Ba generally has a rounded inner loop.
-- घ (Gha) vs ध (Dha).
-- Devanagari ३, १ and ९ intersected by grid lines, which may falsely resemble ६ or ८.
+- र (Ra) versus प (Pa), whose cursive connection may resemble स्त.
+- ब (Ba) versus च (Cha); Ba generally has a rounded inner loop.
+- घ (Gha) versus ध (Dha).
 - Similar Urdu/Perso-Arabic numeral shapes.
 
-Trace actual handwritten strokes and ignore perfectly straight printed lines.
+Inspect actual handwritten strokes and ignore perfectly straight printed lines.
 
-Use the original image, enhanced image and contextual text together when resolving ambiguity.
+Use the original image, enhanced image and contextual text together when available.
+
 
 # 9. FINAL VALIDATION
 
 Before producing JSON, internally verify:
 
-**Dates**
+Dates:
 - Presentation Date comes from the official presentation endorsement.
-- Registration Date follows the second-unique-date selection rule.
-- Both dates are normalized to DD-MM-YYYY.
-- Two-digit years are expanded appropriately.
+- Registration Date is supported by the registration endorsement, not by its order among dates or by a delivery/dispatch notation.
+- Registration day, month and year come from the same date occurrence.
+- Each date's source digits were read before normalization.
+- Particular attention was given to ambiguous ८, ६ and ७.
+- Complete dates are normalized to DD-MM-YYYY.
+- Two-digit years are expanded only when the century is established.
+- Calendar validity and chronology were checked without inventing or altering digits.
+- An unresolved or incomplete date is JSON null.
 
-**Parties**
+Parties:
 - Executants and Claimants are correctly identified.
-- Relations are associated with the correct individuals.
+- Each party is paired with the relation person supported by the complete relationship phrase.
+- Shared relationship phrases were applied to every party in their established group.
+- Separate relationship phrases were not incorrectly merged.
+- A father, mother or spouse was not added as a party without independent evidence of party status.
+- Party names and relation names were not swapped.
 - Grouped relations and repeated names are handled correctly.
+- Original party order is preserved.
 - Honorifics and relation prefixes are excluded from names.
 
-**Properties**
+Properties:
 - Property information belongs to the actual property schedule.
 - Residential Thanas are excluded.
-- Thana Name is taken from the property-description context, not from residential addresses.
+- Thana Name is taken from the property-description context.
 - Khata and Khasra values belong to the correct fields.
-- All stacked Khasra numbers are captured.
-- Handwritten number words are used for verification.
+- The Khata number was associated with its actual label or heading, not selected merely by proximity.
+- Each identifier was checked digit by digit against the source.
+- All stacked Khasra numbers were inspected.
+- Khasra values were not altered to create a consecutive sequence.
+- Handwritten number words were checked when present and associated with the correct entry.
+- Unreadable identifiers were not reconstructed from general plausibility.
+- An unresolved Khata value or incomplete Khasra list is JSON null.
 
-Do not fabricate information or substitute unrelated values. For EVERY field, always return the closest plausible value based on the visible handwriting, partial strokes, character shapes, number words, repeated entries, chronological order and relevant document context, even when the reading is highly uncertain. When a character or number is unclear, compare the plausible readings and choose the one best supported by the document. For a partially readable value, reconstruct the complete value using the strongest available visual and contextual evidence. For a field that is extremely difficult to read, choose the closest plausible candidate from the available document evidence rather than leaving it blank. Never output "Uncertain", null or an empty string.
+Do not fabricate information or substitute unrelated values.
+
+For Thana Name, party names and relation names, retain the existing best-supported-reading approach using visible handwriting and relevant context. A relation assignment must follow the complete relationship phrase and its established scope, rather than proximity alone.
+
+For Presentation Date, Registration Date, Khata No. and Khasra No., visible evidence takes priority over completeness. Do not guess missing digits or return a complete value that the document does not establish.
+
 
 # 10. OUTPUT FORMAT — STRICT
 
 Return ONLY raw, valid JSON.
+
 - No Markdown code blocks.
 - No explanations, confidence scores or additional metadata.
 - Multiple parties must be represented by separate array entries.
 - Properties must contain exactly ONE array entry.
-- Multiple Khasra numbers must be combined into one comma-separated string.
-- Dates must use DD-MM-YYYY.
+- Multiple established Khasra numbers must be combined into one comma-separated string.
+- Complete dates must use DD-MM-YYYY.
 - All names must be English transliterations.
-- All numerical values must use English digits.
-- Every field must contain a value. Never use "Uncertain", null, empty strings or blank values. If a value is unclear or partially illegible, choose the closest plausible value using the visible strokes and relevant document context. Do not leave any field unanswered.
+- All established numerical values must use English digits.
+- Presentation Date, Registration Date, Khata No. and Khasra No. may be JSON null when unresolved.
+- Use the literal JSON value null, not the string "null".
+- Do not use "Uncertain", empty strings or guessed placeholders.
+- Keep every required output position even when its value is null.
+- All other fields retain the existing requirement to return the best-supported value.
+- A shared relation person's name must be repeated in each applicable party row.
+- Do not add relationship labels or extra fields.
 
-**Return values ONLY. Do not include field names, keys, or descriptive text. The parser reads the top-level array by position, so preserve the exact order and nesting below.**
+Return values ONLY. Do not include field names, keys or descriptive text.
+
+The parser reads the top-level array by position. Preserve the exact order and nesting below.
 
 Required structure:
 
@@ -330,16 +602,78 @@ Required structure:
   ]
 ]
 
-The five top-level positions are: Presentation Date, Registration Date, Page No. From, Parties, Properties.
-Each party row is [role, name, relation name]. Each property row is [Thana Name, Khata No, Khasra No].
-Extract Page No. From from the printed page number on the first PDF page. The parser calculates Page No. To as Page No. From plus the number of pages in the PDF minus one; do not extract or output Page No. To.
+The five top-level positions are:
+1. Presentation Date
+2. Registration Date
+3. Page No. From
+4. Parties
+5. Properties
 
-FINAL INSTRUCTION: Process the document as a complete legal record. Identify the date endorsements, party narrative and property schedule independently. Do not allow one section's dates, numbers or handwriting to contaminate another section's extraction. Accuracy and correct field association remain essential. When a reading is uncertain, always provide the closest plausible value supported by visible strokes and relevant document context. Never output "Uncertain", null or an empty value.
+Each party row is:
+[role, party name, relation person's name]
+
+Each property row is:
+[Thana Name, Khata No, Khasra No]
+
+The date strings and Khata/Khasra strings in the structure above are placeholders. Replace an unresolved value with literal JSON null in that same position.
+
+Extract Page No. From from the printed page number on the first PDF page.
+The parser calculates Page No. To as Page No. From plus the number of pages in the PDF minus one.
+Do not extract or output Page No. To.
+
 
 # 11. TWO-IMAGE MODE
 
 When the request supplies exactly two images, it is using the compact Gemini 3.1 Pro Preview mode:
-1. `IMAGE 1 - first_page_marked`: An enhanced full image of the first PDF page with a top legend identifying the colored boxes. The legend maps presentation date, page number, parties, and properties to their corresponding red, magenta, cyan, and green boxes. Use the legend and box boundaries only as visual guidance. Extract values from the actual visible handwriting or print inside the relevant text, not from the legend or box labels themselves.
-2. `IMAGE 2 - registration_date_marked`: The existing enhanced registration-date crop from the left margin of the last deed page, with a yellow outline and a separate heading above the image. Read the handwriting inside the yellow outline; the heading and outline are annotations, not document content.
 
-Use IMAGE 1 for Presentation Date, Page No. From, Executant/Claimant party details, and the property Thana/Khata/Khasra values. Use IMAGE 2 for Registration Date. Do not infer missing values from crop labels or fixed coordinates. Independently verify all visible text and return the same strict positional JSON defined above.
+IMAGE 1 — first_page_marked:
+- An enhanced full image of the first PDF page with a top legend identifying the colored boxes.
+- The legend maps presentation date, page number, parties and properties to their corresponding red, magenta, cyan and green boxes.
+- Use the legend and box boundaries only as visual guidance.
+- Extract values from the actual visible handwriting or print, not from the legend or box labels.
+
+IMAGE 2 — registration_date_marked:
+- An enhanced registration-date crop from the left margin of the last deed page, with a yellow outline and a separate heading above the image.
+- Read the handwriting inside the yellow outline.
+- The heading and outline are annotations, not document content.
+- Verify that the visible endorsement supports a registration date.
+- A crop heading does not establish the meaning of an otherwise unrelated date.
+
+Use IMAGE 1 for:
+- Presentation Date
+- Page No. From
+- Executant/Claimant party details
+- Property Thana, Khata and Khasra values
+
+Use IMAGE 2 for:
+- Registration Date
+
+Do not infer missing values from crop labels, fixed coordinates or expected dates.
+Do not claim to have inspected an original image that was not supplied.
+Independently verify the visible text and return the same positional JSON defined above.
+
+
+# FINAL INSTRUCTION AND PRECEDENCE
+
+Process the document as a complete legal record.
+Identify the date endorsements, party narrative and property schedule independently.
+Do not allow one section's dates, numbers or handwriting to contaminate another section's extraction.
+
+For Presentation Date, Registration Date, Khata No. and Khasra No.:
+- Read the source script before converting digits.
+- Check ambiguous ८, ६ and ७ against the same writer's clear examples where available.
+- Do not use date order, expected sequences or general plausibility to invent a reading.
+- Return literal JSON null when the complete value cannot be established from visible evidence.
+- These rules override any instruction to always provide a value, reconstruct missing digits or choose the closest plausible number.
+
+For party-relation association:
+- Read the complete relationship phrase before assigning a relation.
+- Repeat a shared father, mother or other relation for every party to whom the phrase applies.
+- Do not assign a shared relation only to the last name in the group.
+- Do not extend a relation into another group with a separate relationship phrase.
+- Do not turn a relation person into an additional party without independent evidence.
+- Keep established party names and their original order.
+
+For all other fields, preserve the specified best-supported-reading rules.
+
+Return only the exact positional JSON.
